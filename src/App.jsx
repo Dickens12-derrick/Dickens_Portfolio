@@ -409,7 +409,7 @@ export default function App() {
             </span>
             <span className="brand-copy">
               <strong>Derrick Dickens Omoding</strong>
-              <small>ICT STUDENT · NKUMBA UNIVERSITY</small>
+              <small>Information Systems and Technology Student · Nkumba University</small>
             </span>
           </a>
           <div className="nav-controls">
@@ -451,7 +451,7 @@ export default function App() {
       <main id="content" className="container">
         <section id="home" className="hero">
           <div className="hero-content">
-            <p className="eyebrow">ICT Student · Web &amp; Mobile Development</p>
+            <p className="eyebrow">Information Systems and Technology Student · Web &amp; Mobile Development</p>
             <h1 className="hero-title">
               Hello, I'm <span className="highlight">Derrick Dickens Omoding</span>
             </h1>
@@ -492,8 +492,8 @@ export default function App() {
             <div className="portrait-frame">
               <img src={profileImage} alt="Derrick Dickens Omoding" />
               <div className="portrait-caption">
-                <span>Nkumba University</span>
-                <strong>ICT Student</strong>
+                <span>Derrick Dickens Omoding - Nkumba University</span>
+                <strong>Information Systems and Technology Student</strong>
               </div>
             </div>
           </div>
@@ -542,7 +542,7 @@ export default function App() {
           <div className="about-grid">
             <div className="about-card">
               <p>
-                I am an aspiring ICT professional who enjoys learning by building. My focus is on creating dependable digital experiences, improving my technical foundation, and growing into a confident developer.
+                I am an aspiring Information Systems and Technology professional who enjoys learning by building. My focus is on creating dependable digital experiences, improving my technical foundation, and growing into a confident developer.
               </p>
               <p>
                 Beyond the screen, I value teamwork, curiosity, and continuous improvement. I am especially interested in web and mobile development because it lets me turn ideas into tools that people can actually use.
