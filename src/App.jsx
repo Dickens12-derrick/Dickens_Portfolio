@@ -273,9 +273,16 @@ export default function App() {
       form.current?.reset();
     } catch (error) {
       console.error('EmailJS send failed:', error);
+      const errorDetail = typeof error?.text === 'string'
+        ? error.text
+        : error instanceof Error
+          ? error.message
+          : '';
       setSendStatus({
         type: 'error',
-        message: 'Your message could not be sent. Please try again or email me directly.'
+        message: errorDetail
+          ? `Your message could not be sent: ${errorDetail}. Please try again or email me directly.`
+          : 'Your message could not be sent. Please try again or email me directly.'
       });
     } finally {
       setIsSending(false);
