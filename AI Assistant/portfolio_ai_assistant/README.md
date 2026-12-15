@@ -1,0 +1,57 @@
+# Portfolio AI Assistant
+
+The main Vite portfolio embeds a React chat widget from `../../src/components/PortfolioChatWidget.jsx`. This project also includes a standalone frontend in `frontend/`, served by the FastAPI backend. Both assistants use the same `/api/chat` endpoint and portfolio knowledge files. Keep the standalone profile, skills, and project details aligned with the main portfolio in `../../src/App.jsx`.
+
+## Project structure
+
+```text
+repo/
+├── AI Assistant/portfolio_ai_assistant/
+│   ├── backend/
+│   │   ├── app.py
+│   │   ├── knowledge/
+│   │   │   ├── resume.md
+│   │   │   └── projects.md
+│   │   ├── requirements.txt
+│   │   └── .env.example
+│   └── frontend/
+│       ├── index.html
+│       ├── styles.css
+│       └── app.js
+└── src/components/
+    ├── PortfolioChatWidget.jsx
+    └── PortfolioChatWidget.css
+```
+
+## Configure the backend
+
+From `backend/`, create a `.env` file using `.env.example` as a reference. Set `GEMINI_API_KEY`; `OWNER_NAME` and `OWNER_ROLE` are optional and default to Derrick's portfolio details.
+
+Install dependencies and start the API:
+
+```bash
+cd "AI Assistant/portfolio_ai_assistant/backend"
+python3 -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn app:app --reload --host 127.0.0.1 --port 8000
+```
+
+Confirm the API is reachable at `http://127.0.0.1:8000/api/health`. The API exposes `POST /api/chat`. Contact inquiries submitted through the assistant are appended to `inquiries.jsonl`, which is ignored by Git.
+
+The standalone frontend is served from the same API origin and uses that origin for API requests. If you host it separately, set the `assistant-api-url` meta tag in `frontend/index.html` to the backend's public base URL.
+
+## Run the React portfolio
+
+From the repository root, start the Vite development server:
+
+```bash
+npm install
+npm run dev
+```
+
+The widget uses `VITE_AI_API_URL` as the API base URL; its local default is `http://127.0.0.1:8000`. For local development, set it in the repository-root `.env` file (see `.env.example`) and keep the backend running in a separate terminal. Restart Vite after changing it.
+
+For deployments, set `VITE_AI_API_URL` in the frontend host's environment settings to the publicly reachable backend base URL, then rebuild/redeploy the frontend. A browser cannot reach a developer's `127.0.0.1`, so do not use that value on a deployed site. Do not put backend API keys in Vite variables; values exposed to the client are public.
+
+`backend/setup_assistant.py` is a legacy OpenAI setup helper and is not used by the current Gemini-powered FastAPI API.

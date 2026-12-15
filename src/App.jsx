@@ -26,6 +26,7 @@ import {
 import { FaXTwitter } from 'react-icons/fa6';
 import profileImage from './assets/derrick.jpeg';
 import './App.css';
+import PortfolioChatWidget from './components/PortfolioChatWidget.jsx';
 
 function BackgroundScene({ theme }) {
   const mountRef = useRef(null);
@@ -123,16 +124,105 @@ function BackgroundScene({ theme }) {
   return <div className="background-scene" ref={mountRef} aria-hidden="true" />;
 }
 
+const navItems = [
+  { id: 'home', label: 'Home' },
+  { id: 'projects', label: 'Projects' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'about', label: 'About' },
+  { id: 'contact', label: 'Contact' }
+];
+
+const socialGroups = [
+  {
+    label: 'Professional',
+    links: [
+      {
+        label: 'GitHub',
+        href: 'https://github.com/Dickens12-derrick',
+        icon: <FaGithub aria-hidden="true" />
+      },
+      {
+        label: 'LinkedIn',
+        href: 'https://www.linkedin.com/in/derrick-dickens-omoding-19278840b',
+        icon: <FaLinkedin aria-hidden="true" />
+      },
+      {
+        label: 'Email',
+        href: 'mailto:ddickensomoding@gmail.com?subject=Portfolio%20Inquiry',
+        icon: <FaEnvelope aria-hidden="true" />
+      },
+      {
+        label: 'WhatsApp',
+        href: 'https://wa.me/256742258343',
+        icon: <FaWhatsapp aria-hidden="true" />
+      }
+    ]
+  },
+  {
+    label: 'Social',
+    links: [
+      {
+        label: 'X',
+        href: 'https://x.com/Omoding45968',
+        icon: <FaXTwitter aria-hidden="true" />
+      },
+      {
+        label: 'Instagram',
+        href: 'https://www.instagram.com/omodingderrick/',
+        icon: <FaInstagram aria-hidden="true" />
+      },
+      {
+        label: 'Telegram',
+        href: 'https://t.me/dd_omoding',
+        icon: <FaTelegram aria-hidden="true" />
+      },
+      {
+        label: 'Facebook',
+        href: 'https://www.facebook.com/da.dext.ding',
+        icon: <FaFacebook aria-hidden="true" />
+      }
+    ]
+  }
+];
+
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark');
   const [isSending, setIsSending] = useState(false);
   const [sendStatus, setSendStatus] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [activeSection, setActiveSection] = useState('home');
   const form = useRef();
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    const sections = navItems
+      .map((item) => document.getElementById(item.id))
+      .filter(Boolean);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+        if (visible?.target?.id) setActiveSection(visible.target.id);
+      },
+      { rootMargin: '-45% 0px -45% 0px', threshold: [0.1, 0.25, 0.5] }
+    );
+    sections.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [menuOpen]);
 
   const toggleTheme = () => {
     setTheme((prevTheme) => (prevTheme === 'dark' ? 'light' : 'dark'));
@@ -141,6 +231,7 @@ export default function App() {
   const sendEmail = async (e) => {
     e.preventDefault();
 
+    setSendStatus(null);
     const serviceId = import.meta.env.VITE_EMAILJS_SERVICE_ID;
     const templateId = import.meta.env.VITE_EMAILJS_TEMPLATE_ID;
     const publicKey = import.meta.env.VITE_EMAILJS_PUBLIC_KEY;
@@ -154,14 +245,25 @@ export default function App() {
     }
 
     const formData = new FormData(form.current);
+    const userName = String(formData.get('user_name') || '').trim();
+    const userEmail = String(formData.get('user_email') || '').trim();
+    const message = String(formData.get('message') || '').trim();
+
+    if (!userName || !userEmail || !message) {
+      setSendStatus({
+        type: 'error',
+        message: 'Please enter your name, a valid email address, and a message.'
+      });
+      return;
+    }
+
     setIsSending(true);
-    setSendStatus(null);
     const templateParams = {
-      from_name: formData.get('user_name')?.trim() || 'Website Visitor',
-      user_name: formData.get('user_name')?.trim() || 'Website Visitor',
-      user_email: formData.get('user_email')?.trim() || '',
-      message: formData.get('message')?.trim() || '',
-      reply_to: formData.get('user_email')?.trim() || '',
+      from_name: userName,
+      user_name: userName,
+      user_email: userEmail,
+      message,
+      reply_to: userEmail,
       title: 'Portfolio contact form',
     };
 
@@ -173,7 +275,7 @@ export default function App() {
       console.error('EmailJS send failed:', error);
       setSendStatus({
         type: 'error',
-        message: 'Your message could not be sent. Please check your EmailJS configuration or email me directly.'
+        message: 'Your message could not be sent. Please try again or email me directly.'
       });
     } finally {
       setIsSending(false);
@@ -216,6 +318,7 @@ export default function App() {
       title: 'E Katale ConsumerApp',
       description: 'An interactive shopping experience with product browsing, filtering, and cart-friendly interactions.',
       tags: ['React Native', 'TypeScript', 'Expo'],
+      featured: true,
       github: 'https://github.com/Dickens12-derrick/Dickens-CosumerApp.git',
       demo: '#'
     },
@@ -230,6 +333,7 @@ export default function App() {
       title: 'ShambaLink Website',
       description: 'A modern website for the ShambaLink platform, designed to provide an excellent user experience for farmers and buyers.',
       tags: ['HTML', 'CSS', 'JavaScript', 'Responsive Design'],
+      featured: true,
       github: 'https://github.com/Dickens12-derrick/ShambaLink-Website.git',
       demo: '#'
     },
@@ -263,31 +367,91 @@ export default function App() {
     }
   ];
 
+  const featuredProjects = projects.filter((project) => project.featured);
+  const otherProjects = projects.filter((project) => !project.featured);
+
+  const renderProject = (project) => {
+    const hasDemo = project.demo && project.demo !== '#';
+    return (
+      <article key={project.title} className={project.featured ? 'project-card featured' : 'project-card'}>
+        <div>
+          <h3 className="project-title">{project.title}</h3>
+          <p className="project-desc">{project.description}</p>
+          <div className="project-tags">
+            {project.tags.map((tag) => (
+              <span key={tag} className="tag">{tag}</span>
+            ))}
+          </div>
+        </div>
+        <div className="project-links">
+          <a href={project.github} target="_blank" rel="noreferrer">Source Code</a>
+          {hasDemo && <a href={project.demo} target="_blank" rel="noreferrer">Live Demo</a>}
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="app">
+      <a className="skip-link" href="#content">Skip to content</a>
       <BackgroundScene theme={theme} />
-      <nav className="navbar">
+      <header className={menuOpen ? 'navbar menu-open' : 'navbar'}>
         <div className="container nav-container">
-          <a href="#home" className="logo">DDO</a>
+          <a
+            href="#home"
+            className="brand"
+            aria-label="Derrick Dickens Omoding, home"
+            onClick={() => setMenuOpen(false)}
+          >
+            <span className="brand-mark" aria-hidden="true">
+              <img src={profileImage} alt="" />
+              <span>DDO</span>
+            </span>
+            <span className="brand-copy">
+              <strong>Derrick Dickens Omoding</strong>
+              <small>ICT STUDENT · NKUMBA UNIVERSITY</small>
+            </span>
+          </a>
           <div className="nav-controls">
-            <ul className="nav-links">
-              <li><a href="#home">Home</a></li>
-              <li><a href="#projects">Projects</a></li>
-              <li><a href="#skills">Skills</a></li>
-              <li><a href="#about">About</a></li>
-              <li><a href="#contact">Contact</a></li>
-            </ul>
+            <nav aria-label="Main navigation">
+              <ul id="site-nav" className="nav-links">
+                {navItems.map((item) => (
+                  <li key={item.id}>
+                    <a
+                      href={`#${item.id}`}
+                      className={activeSection === item.id ? 'active' : undefined}
+                      aria-current={activeSection === item.id ? 'location' : undefined}
+                      onClick={() => setMenuOpen(false)}
+                    >
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
             <button className="theme-toggle" onClick={toggleTheme} aria-label="Toggle theme">
               {theme === 'dark' ? '☀️' : '🌙'}
             </button>
+            <button
+              className="menu-toggle"
+              type="button"
+              aria-expanded={menuOpen}
+              aria-controls="site-nav"
+              aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <span />
+              <span />
+              <span />
+            </button>
           </div>
         </div>
-      </nav>
+      </header>
 
-      <main className="container">
+      <main id="content" className="container">
         <section id="home" className="hero">
           <div className="hero-content">
-            <p className="eyebrow">ICT Student • Learning Modern Tech</p>
+            <p className="eyebrow">ICT Student · Web &amp; Mobile Development</p>
             <h1 className="hero-title">
               Hello, I'm <span className="highlight">Derrick Dickens Omoding</span>
             </h1>
@@ -299,36 +463,39 @@ export default function App() {
               <a href="#contact" className="btn btn-secondary">Contact Me</a>
             </div>
 
-            <div className="social-links">
-              <a href="https://github.com/Dickens12-derrick" target="_blank" rel="noopener noreferrer" aria-label="GitHub">
-                <FaGithub size={24} />
-              </a>
-              <a href="https://www.linkedin.com/in/derrick-dickens-omoding-19278840b?utm_source=share_via&utm_content=profile&utm_medium=member_android" target="_blank" rel="noopener noreferrer" aria-label="LinkedIn">
-                <FaLinkedin size={24} />
-              </a>
-              <a href="https://wa.me/256742258343" target="_blank" rel="noopener noreferrer" aria-label="WhatsApp">
-                <FaWhatsapp size={24} />
-              </a>
-              <a href="https://x.com/Omoding45968" target="_blank" rel="noopener noreferrer" aria-label="X">
-                <FaXTwitter size={24} />
-              </a>
-              <a href="https://www.instagram.com/omodingderrick?igsh=YmZnanp0b2ZvcmY2" target="_blank" rel="noopener noreferrer" aria-label="Instagram">
-                <FaInstagram size={24} />
-              </a>
-              <a href="https://t.me/dd_omoding" target="_blank" rel="noopener noreferrer"  aria-label="Telegram">
-              <FaTelegram size={24} />
-              </a>
-              <a href="https://www.facebook.com/da.dext.ding" target="_blank" rel="noopener noreferrer" aria-label="Facebook">
-                <FaFacebook size={24} />
-              </a>
-              <a href="mailto:ddickensomoding@gmail.com?subject=Portfolio%20Inquiry" aria-label="Email Derrick Dickens Omoding">
-                <FaEnvelope size={24} />
-              </a>
+            <div className="social-groups" aria-label="Social and professional links">
+              {socialGroups.map((group) => (
+                <div className="social-group" key={group.label}>
+                  <span className="social-group-label">{group.label}</span>
+                  <ul className="social-links">
+                    {group.links.map((link) => (
+                      <li key={link.label}>
+                        <a
+                          href={link.href}
+                          aria-label={link.label}
+                          title={link.label}
+                          target={link.href.startsWith('http') ? '_blank' : undefined}
+                          rel={link.href.startsWith('http') ? 'noopener noreferrer' : undefined}
+                        >
+                          {link.icon}
+                          <span>{link.label}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
             </div>
           </div>
 
           <div className="hero-avatar">
-            <img src={profileImage} alt="DDO" />
+            <div className="portrait-frame">
+              <img src={profileImage} alt="Derrick Dickens Omoding" />
+              <div className="portrait-caption">
+                <span>Nkumba University</span>
+                <strong>ICT Student</strong>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -340,24 +507,11 @@ export default function App() {
               I enjoy translating ideas into practical digital experiences that are useful, polished, and easy to navigate.
             </p>
           </div>
+          <div className="projects-featured">
+            {featuredProjects.map(renderProject)}
+          </div>
           <div className="projects-grid">
-            {projects.map((project, idx) => (
-              <div key={idx} className="project-card">
-                <div>
-                  <h3 className="project-title">{project.title}</h3>
-                  <p className="project-desc">{project.description}</p>
-                  <div className="project-tags">
-                    {project.tags.map((tag, tIdx) => (
-                      <span key={tIdx} className="tag">{tag}</span>
-                    ))}
-                  </div>
-                </div>
-                <div className="project-links">
-                  <a href={project.github} target="_blank" rel="noreferrer">Source Code</a>
-                  <a href={project.demo}>Live Demo</a>
-                </div>
-              </div>
-            ))}
+            {otherProjects.map(renderProject)}
           </div>
         </section>
 
@@ -370,7 +524,7 @@ export default function App() {
             {skills.map((skillGroup) => (
               <div key={skillGroup.category} className="skill-card">
                 <h3>{skillGroup.category}</h3>
-                <ul>
+                <ul className="skill-chips">
                   {skillGroup.items.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
@@ -416,7 +570,8 @@ export default function App() {
           </div>
           <div className="contact-container">
             <div className="contact-info">
-              <p>Feel free to reach out for ideas, opportunities, or a simple hello.</p>
+              <p className="contact-lead">Have a project, opportunity, or idea in mind?</p>
+              <p>Send me a message or use one of the direct contact options below.</p>
               <p>
                 <strong>Email:</strong>{' '}
                 <a className="contact-link" href="mailto:ddickensomoding@gmail.com?subject=Portfolio%20Inquiry" data-hover="Send email" aria-label="Send an email to Derrick Dickens Omoding">
@@ -426,30 +581,73 @@ export default function App() {
               <p>
                 <strong>Phone:</strong>{' '}
                 <a className="contact-link" href="tel:+256742258343" data-hover="Call Now" aria-label="Call Derrick Dickens Omoding">
-                  0742258343
+                  +256 742 258 343
                 </a>
               </p>
               <p><strong>Location:</strong> Uganda • Open to remote and collaborative work</p>
+              <div className="contact-social-links" aria-label="More ways to connect">
+                <a href="https://wa.me/256742258343" target="_blank" rel="noopener noreferrer" aria-label="Message Derrick on WhatsApp">
+                  <FaWhatsapp aria-hidden="true" />
+                  <span>WhatsApp</span>
+                </a>
+                <a href="https://www.linkedin.com/in/derrick-dickens-omoding-19278840b" target="_blank" rel="noopener noreferrer" aria-label="Connect with Derrick on LinkedIn">
+                  <FaLinkedin aria-hidden="true" />
+                  <span>LinkedIn</span>
+                </a>
+              </div>
             </div>
 
-            <form ref={form} className="contact-form" onSubmit={sendEmail}>
+            <form ref={form} className="contact-form" onSubmit={sendEmail} aria-busy={isSending}>
+              <div className="form-intro form-span">
+                <h3>Send a message</h3>
+                <p>I'll get back to you using the email address you provide.</p>
+              </div>
               <div className="form-group">
                 <label htmlFor="user_name">Name</label>
-                <input type="text" id="user_name" name="user_name" autoComplete="name" required />
+                <input
+                  type="text"
+                  id="user_name"
+                  name="user_name"
+                  autoComplete="name"
+                  maxLength={100}
+                  placeholder="Your name"
+                  required
+                  disabled={isSending}
+                />
               </div>
               <div className="form-group">
                 <label htmlFor="user_email">Email</label>
-                <input type="email" id="user_email" name="user_email" autoComplete="email" required />
+                <input
+                  type="email"
+                  id="user_email"
+                  name="user_email"
+                  autoComplete="email"
+                  maxLength={254}
+                  placeholder="you@example.com"
+                  required
+                  disabled={isSending}
+                />
               </div>
-              <div className="form-group">
+              <div className="form-group form-span">
                 <label htmlFor="message">Message</label>
-                <textarea id="message" name="message" rows="4" autoComplete="off" required></textarea>
+                <textarea
+                  id="message"
+                  name="message"
+                  rows="5"
+                  maxLength={5000}
+                  placeholder="Tell me a little about your project or opportunity..."
+                  required
+                  disabled={isSending}
+                />
               </div>
-              <button type="submit" className="btn btn-primary" disabled={isSending}>
-                {isSending ? 'Sending...' : 'Send Message'}
-              </button>
+              <div className="form-submit form-span">
+                <button type="submit" className="btn btn-primary" disabled={isSending}>
+                  {isSending ? 'Sending message…' : 'Send message'}
+                </button>
+                <span className="form-note">Powered by EmailJS. Please do not include sensitive information.</span>
+              </div>
               {sendStatus && (
-                <p className="form-status" data-state={sendStatus.type} role="status">
+                <p className="form-status form-span" data-state={sendStatus.type} role="status">
                   {sendStatus.message}{' '}
                   {sendStatus.type === 'error' && (
                     <a href="mailto:ddickensomoding@gmail.com?subject=Portfolio%20Inquiry">Email me directly</a>
@@ -462,10 +660,13 @@ export default function App() {
       </main>
 
       <footer className="footer">
-        <div className="container">
-          <p>© {new Date().getFullYear()} DDO. Crafted with care.</p>
+        <div className="container footer-content">
+          <a className="footer-brand" href="#home">DDO</a>
+          <p>© {new Date().getFullYear()} Derrick Dickens Omoding</p>
+          <a href="#contact">Let's connect <span aria-hidden="true">↑</span></a>
         </div>
       </footer>
+      <PortfolioChatWidget />
     </div>
   );
 }
