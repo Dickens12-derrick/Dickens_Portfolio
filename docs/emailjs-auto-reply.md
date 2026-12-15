@@ -1,6 +1,6 @@
-# EmailJS Contact Replies and Visitor Auto-Reply
+# EmailJS Contact Replies and Optional Visitor Auto-Reply
 
-The contact form sends the visitor's message to your inbox. Configure the main template so you can reply directly to the visitor, and enable an auto-reply so they know their message arrived. This provides email-based conversation; it is not a live-chat service.
+Configure the main template to deliver visitor messages to your inbox with the visitor's email as Reply-To. That is all that is needed to read and reply. The optional auto-reply setup below sends visitors an acknowledgement; this is email-based conversation, not a live-chat service.
 
 The app sends these EmailJS parameters from `src/App.jsx`:
 
@@ -56,7 +56,7 @@ Paste this into the confirmation template's content editor:
       <p style="margin:0 0 16px;">Thank you for getting in touch. I have received your message and appreciate you taking the time to connect.</p>
       <p style="margin:0 0 16px;">Whether you are reaching out about a project collaboration, a technical question, or professional networking, I look forward to learning more. I am reviewing my inbox and will get back to you as soon as I can.</p>
       <p style="margin:0 0 24px;">In the meantime, you are welcome to explore my portfolio or connect with me on <a href="https://www.linkedin.com/in/derrick-dickens-omoding-19278840b/" style="color:#087e83;text-decoration:underline;">LinkedIn</a>.</p>
-      <p style="margin:0;">Best regards,<br><strong>Derrick Dickens Omoding</strong><br><span style="color:#52636b;">Full-Stack Developer | ICT Student Exploring Modern Technology</span></p>
+      <p style="margin:0;">Best regards,<br><strong>Derrick Dickens Omoding</strong><br><span style="color:#52636b;">ICT Student · Nkumba University</span></p>
     </div>
     <div style="padding:16px 32px;border-top:1px solid #e6ecef;font-size:13px;color:#667780;">
       This is an automatic confirmation that your message was received.
@@ -80,3 +80,5 @@ VITE_EMAILJS_PUBLIC_KEY=your_public_key
 ```
 
 Do not put a private key or email account password in the frontend. After configuring the templates, submit a test message with an email address you can access. Confirm that the visitor receives the automatic confirmation and that replying to the message in your inbox addresses the response to the visitor.
+
+Vite embeds these `VITE_` values when it builds the site. After changing them locally, stop and restart `npm run dev`. For a deployed site, add all three variables in the hosting project's environment settings for the deployment environments you use, then trigger a fresh build and deployment. The local `.env` file does not configure the hosted site.

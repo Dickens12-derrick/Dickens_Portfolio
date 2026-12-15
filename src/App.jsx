@@ -268,7 +268,7 @@ export default function App() {
     };
 
     try {
-      await emailjs.send(serviceId, templateId, templateParams, publicKey);
+      await emailjs.send(serviceId, templateId, templateParams, { publicKey });
       setSendStatus({ type: 'success', message: 'Thanks for reaching out. Your message has been sent.' });
       form.current?.reset();
     } catch (error) {
