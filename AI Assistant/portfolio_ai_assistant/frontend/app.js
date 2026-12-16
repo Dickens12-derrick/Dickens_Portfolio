@@ -1,5 +1,6 @@
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
-const configuredApiUrl = document.querySelector('meta[name="assistant-api-url"]')?.content.trim();
+const configuredApiUrl = import.meta.env?.VITE_AI_API_URL
+  || document.querySelector('meta[name="assistant-api-url"]')?.content.trim();
 const API_BASE_URL = (configuredApiUrl || window.location.origin).replace(/\/+$/, '');
 
 const chatToggle = document.getElementById('chatToggle');
@@ -45,7 +46,11 @@ async function checkAssistantHealth() {
     const response = await fetch(`${API_BASE_URL}/api/health`);
     if (!response.ok) throw new Error('Assistant health check failed.');
     const data = await response.json();
-    setAssistantStatus(data.configured ? 'Assistant ready · Portfolio information' : 'Assistant setup is incomplete');
+    setAssistantStatus(
+      data.configured
+        ? 'Assistant ready · Portfolio information'
+        : 'Assistant setup is incomplete'
+    );
   } catch {
     setAssistantStatus('Assistant API unavailable');
   }
