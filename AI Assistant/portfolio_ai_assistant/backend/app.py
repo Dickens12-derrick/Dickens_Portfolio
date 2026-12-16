@@ -1,4 +1,3 @@
-import glob
 import json
 import os
 from datetime import datetime, timezone
@@ -9,17 +8,23 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastembed import TextEmbedding
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+from supabase import create_client
 
 load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
 OWNER_ROLE = os.getenv("OWNER_ROLE", "ICT Student and Aspiring Developer")
 
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
+embed_model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
 
 app = FastAPI(title=f"{OWNER_NAME} Portfolio AI Assistant API")
 
@@ -35,28 +40,43 @@ INQUIRIES_LOG = Path(__file__).parent / "inquiries.jsonl"
 CHAT_SESSIONS: dict[str, list] = {}
 
 
-def load_portfolio_knowledge() -> str:
-    chunks = []
-    for path in sorted(glob.glob(str(Path(__file__).parent / "knowledge" / "*.*"))):
-        with open(path, "r", encoding="utf-8") as f:
-            chunks.append(f"--- {Path(path).name} ---\n{f.read()}")
-    return "\n\n".join(chunks)
+def retrieve_portfolio_context(query: str, match_threshold: float = 0.45, match_count: int = 5) -> str:
+    """Embed the visitor's question and fetch top matching portfolio chunks from Supabase."""
+    if not supabase:
+        return ""
+
+    query_embedding = next(embed_model.embed([query])).tolist()
+    res = supabase.rpc(
+        "match_portfolio_documents",
+        {
+            "query_embedding": query_embedding,
+            "match_threshold": match_threshold,
+            "match_count": match_count,
+        },
+    ).execute()
+
+    rows = res.data or []
+    if not rows:
+        return "No matching portfolio records found for this query."
+
+    return "\n\n---\n\n".join(
+        f"[{row['source']}]\n{row['content']}" for row in rows
+    )
 
 
-PORTFOLIO_CONTEXT = load_portfolio_knowledge()
-
-SYSTEM_INSTRUCTIONS = f"""
+def build_system_instructions(portfolio_context: str) -> str:
+    return f"""
 You are the AI Portfolio Representative for {OWNER_NAME}, a {OWNER_ROLE}.
 Help recruiters, clients, and collaborators learn about {OWNER_NAME}'s skills, work experience, and projects.
 
 RULES:
-1. Ground all answers strictly in the PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
-2. If asked something not in the knowledge base, politely say so and offer to pass a message to {OWNER_NAME} using `submit_contact_inquiry`.
+1. Ground all answers strictly in the RETRIEVED PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
+2. If asked something not in the retrieved knowledge, politely say so and offer to pass a message to {OWNER_NAME} using `submit_contact_inquiry`.
 3. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
 4. Keep responses concise, friendly, and well-structured.
 
-PORTFOLIO KNOWLEDGE:
-{PORTFOLIO_CONTEXT}
+RETRIEVED PORTFOLIO KNOWLEDGE:
+{portfolio_context}
 """
 
 
@@ -93,23 +113,33 @@ class ChatResponse(BaseModel):
 
 @app.get("/api/health")
 def health_check():
-    return {"status": "ok", "configured": bool(GEMINI_API_KEY), "owner": OWNER_NAME}
+    return {
+        "status": "ok",
+        "gemini_configured": bool(GEMINI_API_KEY),
+        "supabase_configured": bool(supabase),
+        "owner": OWNER_NAME,
+    }
 
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat_endpoint(payload: ChatRequest):
     if not client:
         raise HTTPException(status_code=500, detail="Missing GEMINI_API_KEY in backend/.env.")
+    if not supabase:
+        raise HTTPException(status_code=500, detail="Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in backend/.env.")
 
     try:
         thread_id = payload.thread_id or os.urandom(8).hex()
         history = CHAT_SESSIONS.setdefault(thread_id, [])
 
+        retrieved_context = retrieve_portfolio_context(payload.message)
+        system_instructions = build_system_instructions(retrieved_context)
+
         chat = client.chats.create(
-            model="gemini-3.8-flash",
+            model="gemini-2.5-flash",
             history=history,
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_INSTRUCTIONS,
+                system_instruction=system_instructions,
                 tools=[submit_contact_inquiry],
             ),
         )

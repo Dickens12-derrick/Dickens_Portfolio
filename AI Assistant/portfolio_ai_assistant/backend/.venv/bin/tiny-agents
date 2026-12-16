@@ -1,0 +1,10 @@
+#!/bin/sh
+'''exec' "/media/dickens/New Volume/PROJECTS/GasterAI_Project/Dickens_portfolio/AI Assistant/portfolio_ai_assistant/backend/.venv/bin/python3" "$0" "$@"
+' '''
+# -*- coding: utf-8 -*-
+import re
+import sys
+from huggingface_hub.inference._mcp.cli import app
+if __name__ == '__main__':
+    sys.argv[0] = re.sub(r'(-script\.pyw|\.exe)?$', '', sys.argv[0])
+    sys.exit(app())

@@ -630,7 +630,7 @@ export default function App() {
                   name="user_email"
                   autoComplete="email"
                   maxLength={254}
-                  placeholder="you@example.com"
+                  placeholder="you@gmail.com"
                   required
                   disabled={isSending}
                 />
