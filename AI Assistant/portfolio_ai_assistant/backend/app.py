@@ -14,12 +14,22 @@ from fastapi.staticfiles import StaticFiles
 from fastembed import TextEmbedding
 from google import genai
 from google.genai import types
+from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 from supabase import create_client
 
 load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_BASE_URL = os.getenv(
+    "OPENROUTER_BASE_URL",
+    "https://openrouter.ai/api/v1",
+).strip().rstrip("/")
+OPENROUTER_MODEL = os.getenv(
+    "OPENROUTER_MODEL",
+    "qwen/qwen3-coder:free",
+).strip()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
@@ -30,6 +40,10 @@ DATA_DIR = Path(__file__).parent / "data"
 KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+openrouter_client = OpenAI(
+    api_key=OPENROUTER_API_KEY,
+    base_url=OPENROUTER_BASE_URL,
+) if OPENROUTER_API_KEY else None
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 embed_model = None
 
@@ -191,6 +205,70 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
     return response.text or "Done!", action_taken
 
 
+OPENROUTER_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "submit_contact_inquiry",
+            "description": "Save a hiring inquiry, project proposal, or message from a visitor.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "visitor_name": {"type": "string", "description": "Visitor's full name"},
+                    "visitor_email": {"type": "string", "description": "Visitor's email address"},
+                    "message": {"type": "string", "description": "The visitor's message or project details"},
+                    "inquiry_type": {
+                        "type": "string",
+                        "enum": ["hiring", "collaboration", "freelance", "other"],
+                        "description": "Category of the inquiry",
+                    },
+                },
+                "required": ["visitor_name", "visitor_email", "message"],
+            },
+        },
+    }
+]
+
+
+def generate_with_openrouter(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
+    messages = [{"role": "system", "content": system_instructions}] + history + [{"role": "user", "content": user_message}]
+    completion = openrouter_client.chat.completions.create(
+        model=OPENROUTER_MODEL,
+        messages=messages,
+        tools=OPENROUTER_TOOLS,
+        tool_choice="auto",
+    )
+    assistant_msg = completion.choices[0].message
+    action_taken = None
+
+    if assistant_msg.tool_calls:
+        messages.append(
+            {
+                "role": "assistant",
+                "content": assistant_msg.content or "",
+                "tool_calls": [tool_call.model_dump() for tool_call in assistant_msg.tool_calls],
+            }
+        )
+        for tool_call in assistant_msg.tool_calls:
+            if tool_call.function.name == "submit_contact_inquiry":
+                args = json.loads(tool_call.function.arguments)
+                tool_result = submit_contact_inquiry(**args)
+                action_taken = "inquiry_saved"
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": tool_result,
+                })
+
+        followup = openrouter_client.chat.completions.create(
+            model=OPENROUTER_MODEL,
+            messages=messages,
+        )
+        return followup.choices[0].message.content or "Done!", action_taken
+
+    return assistant_msg.content or "Done!", action_taken
+
+
 def generate_from_markdown(query: str) -> str:
     sections = load_markdown_sections()
     lower_query = query.lower()
@@ -241,6 +319,7 @@ def health_check():
     return {
         "status": "ok",
         "configured": configured,
+        "openrouter_configured": bool(openrouter_client),
         "gemini_configured": bool(gemini_client),
         "supabase_configured": bool(supabase),
         "markdown_configured": bool(markdown_files),
@@ -263,16 +342,25 @@ def chat_endpoint(payload: ChatRequest):
 
     reply_text = None
     action_taken = None
-    if not gemini_client:
-        reply_text = generate_from_markdown(payload.message)
-    else:
+    errors = []
+
+    if openrouter_client:
+        try:
+            reply_text, action_taken = generate_with_openrouter(system_instructions, history, payload.message)
+        except Exception as exc:
+            errors.append(f"OpenRouter error: {exc}")
+
+    if reply_text is None and gemini_client:
         try:
             reply_text, action_taken = generate_with_gemini(system_instructions, history, payload.message)
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
+            errors.append(f"Gemini error: {exc}")
 
     if reply_text is None:
-        raise HTTPException(status_code=500, detail="The assistant could not generate a reply.")
+        reply_text = generate_from_markdown(payload.message)
+
+    if errors:
+        print(f"[PORTFOLIO AI] Provider fallback used: {' | '.join(errors)}")
 
     history.append({"role": "user", "content": payload.message})
     history.append({"role": "assistant", "content": reply_text})

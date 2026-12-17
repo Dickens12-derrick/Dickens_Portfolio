@@ -56,4 +56,4 @@ For deployments, set `VITE_AI_API_URL` in the frontend host's environment settin
 
 The backend allows the local Vite origins and `https://dickens-portfolio-chi.vercel.app` by default. Values in `CORS_ORIGINS` are added to that allowlist, so a Render environment setting that contains only local origins will not block the deployed portfolio.
 
-`backend/setup_assistant.py` is a legacy OpenAI setup helper and is not used by the current Gemini-powered FastAPI API.
+Set `OPENROUTER_API_KEY`, optionally `OPENROUTER_BASE_URL` and `OPENROUTER_MODEL`, in the backend host environment to use OpenRouter. The backend tries OpenRouter first, then Gemini, then the local Markdown fallback. The legacy `backend/setup_assistant.py` helper is not used by the FastAPI API.
