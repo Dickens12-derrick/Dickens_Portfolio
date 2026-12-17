@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import './PortfolioChatWidget.css';
 
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
-const API_BASE_URL = (import.meta.env.VITE_AI_API_URL || 'http://127.0.0.1:8000')
+const configuredApiUrl = import.meta.env.VITE_AI_API_URL?.trim();
+const API_BASE_URL = (configuredApiUrl || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : ''))
   .replace(/\/+$/, '');
 
 const STARTER_PROMPTS = [
@@ -71,6 +72,10 @@ export default function PortfolioChatWidget() {
     setIsSending(true);
 
     try {
+      if (!API_BASE_URL) {
+        throw new Error('VITE_AI_API_URL is not configured for this deployment.');
+      }
+
       const response = await fetch(`${API_BASE_URL}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

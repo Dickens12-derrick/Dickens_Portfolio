@@ -36,11 +36,17 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 embed_model = None
 
-cors_origins = [
+default_cors_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://dickens-portfolio-chi.vercel.app",
+]
+configured_cors_origins = [
     origin.strip().rstrip("/")
-    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
+cors_origins = list(dict.fromkeys([*default_cors_origins, *configured_cors_origins]))
 
 app = FastAPI(title=f"{OWNER_NAME} Portfolio AI Assistant API")
 

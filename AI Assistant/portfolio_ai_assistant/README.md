@@ -52,6 +52,8 @@ npm run dev
 
 The widget uses `VITE_AI_API_URL` as the API base URL; its local default is `http://127.0.0.1:8000`. For local development, set it in the repository-root `.env` file (see `.env.example`) and keep the backend running in a separate terminal. Restart Vite after changing it.
 
-For deployments, set `VITE_AI_API_URL` in the frontend host's environment settings to the publicly reachable backend base URL, then rebuild/redeploy the frontend. A browser cannot reach a developer's `127.0.0.1`, so do not use that value on a deployed site. Do not put backend API keys in Vite variables; values exposed to the client are public.
+For deployments, set `VITE_AI_API_URL` in the frontend host's environment settings to the publicly reachable backend base URL (for this site, `https://dickens-portfolio.onrender.com`), then rebuild/redeploy the frontend. Do not append `/api/chat` or `/api/health`; the widget adds the `/api/chat` route itself. A browser cannot reach a developer's `127.0.0.1`, so the widget only uses that fallback during local development. Do not put backend API keys in Vite variables; values exposed to the client are public.
+
+The backend allows the local Vite origins and `https://dickens-portfolio-chi.vercel.app` by default. Values in `CORS_ORIGINS` are added to that allowlist, so a Render environment setting that contains only local origins will not block the deployed portfolio.
 
 `backend/setup_assistant.py` is a legacy OpenAI setup helper and is not used by the current Gemini-powered FastAPI API.
