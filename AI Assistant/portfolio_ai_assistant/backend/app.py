@@ -14,14 +14,12 @@ from fastapi.staticfiles import StaticFiles
 from fastembed import TextEmbedding
 from google import genai
 from google.genai import types
-from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 from supabase import create_client
 
 load_dotenv()
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
@@ -32,7 +30,6 @@ DATA_DIR = Path(__file__).parent / "data"
 KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
-openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 embed_model = None
 
@@ -173,31 +170,6 @@ def submit_contact_inquiry(
     return f"Inquiry saved! {OWNER_NAME} will reply to {visitor_email} soon."
 
 
-OPENAI_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "submit_contact_inquiry",
-            "description": "Save a hiring inquiry, project proposal, or message from a visitor.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "visitor_name": {"type": "string", "description": "Visitor's full name"},
-                    "visitor_email": {"type": "string", "description": "Visitor's email address"},
-                    "message": {"type": "string", "description": "The visitor's message or project details"},
-                    "inquiry_type": {
-                        "type": "string",
-                        "enum": ["hiring", "collaboration", "freelance", "other"],
-                        "description": "Category of the inquiry",
-                    },
-                },
-                "required": ["visitor_name", "visitor_email", "message"],
-            },
-        },
-    }
-]
-
-
 def generate_with_gemini(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
     gemini_history = [
         types.Content(
@@ -217,38 +189,6 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
     response = chat.send_message(user_message)
     action_taken = "inquiry_saved" if "Inquiry saved!" in str(chat.get_history()[-2:]) else None
     return response.text or "Done!", action_taken
-
-
-def generate_with_openai(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
-    messages = [{"role": "system", "content": system_instructions}] + history + [{"role": "user", "content": user_message}]
-    completion = openai_client.chat.completions.create(
-        model="gpt-4o-mini",
-        messages=messages,
-        tools=OPENAI_TOOLS,
-        tool_choice="auto",
-    )
-    assistant_msg = completion.choices[0].message
-    action_taken = None
-
-    if assistant_msg.tool_calls:
-        messages.append(
-            {
-                "role": "assistant",
-                "content": assistant_msg.content or "",
-                "tool_calls": [tc.model_dump() for tc in assistant_msg.tool_calls],
-            }
-        )
-        for tc in assistant_msg.tool_calls:
-            if tc.function.name == "submit_contact_inquiry":
-                args = json.loads(tc.function.arguments)
-                tool_result = submit_contact_inquiry(**args)
-                action_taken = "inquiry_saved"
-                messages.append({"role": "tool", "tool_call_id": tc.id, "content": tool_result})
-
-        followup = openai_client.chat.completions.create(model="gpt-4o-mini", messages=messages)
-        return followup.choices[0].message.content or "Done!", action_taken
-
-    return assistant_msg.content or "Done!", action_taken
 
 
 def generate_from_markdown(query: str) -> str:
@@ -302,7 +242,6 @@ def health_check():
         "status": "ok",
         "configured": configured,
         "gemini_configured": bool(gemini_client),
-        "openai_configured": bool(openai_client),
         "supabase_configured": bool(supabase),
         "markdown_configured": bool(markdown_files),
         "owner": OWNER_NAME,
@@ -324,24 +263,16 @@ def chat_endpoint(payload: ChatRequest):
 
     reply_text = None
     action_taken = None
-    errors = []
-
-    if not gemini_client and not openai_client:
+    if not gemini_client:
         reply_text = generate_from_markdown(payload.message)
-    elif gemini_client:
+    else:
         try:
             reply_text, action_taken = generate_with_gemini(system_instructions, history, payload.message)
         except Exception as exc:
-            errors.append(f"Gemini error: {exc}")
-
-    if reply_text is None and openai_client:
-        try:
-            reply_text, action_taken = generate_with_openai(system_instructions, history, payload.message)
-        except Exception as exc:
-            errors.append(f"OpenAI error: {exc}")
+            raise HTTPException(status_code=500, detail=f"Gemini error: {exc}") from exc
 
     if reply_text is None:
-        raise HTTPException(status_code=500, detail=" | ".join(errors))
+        raise HTTPException(status_code=500, detail="The assistant could not generate a reply.")
 
     history.append({"role": "user", "content": payload.message})
     history.append({"role": "assistant", "content": reply_text})
