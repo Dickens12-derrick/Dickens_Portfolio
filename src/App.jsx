@@ -300,7 +300,7 @@ export default function App() {
   },
   {
     category: 'Backend & Database',
-    items: ['Node.js', 'Express.js', 'CRUD Operations', 'REST & GraphQL APIs', 'PostgreSQL', 'MongoDB', 'Firebase', 'Flask / Python']
+    items: ['Node.js', 'Express.js', 'CRUD Operations', 'REST & GraphQL APIs', 'PostgreSQL', 'MongoDB', 'Firebase', 'MariaDB/MySQL', 'phpMyAdmin']
   },
   {
     category: 'DevOps & Cloud',
@@ -370,6 +370,20 @@ export default function App() {
       description: 'A simple yet effective daily planner application timetable to help users organize their tasks and manage their time. it allows users to create, edit, and delete tasks, set reminders, and track progress.',
       tags: ['React', 'JavaScript', 'Tailwind CSS', 'State Management'],
       github: 'https://github.com/Dickens12-derrick/Daily-Planner-App.git',
+      demo: '#'
+    },
+    {
+      title: 'RIMA East Africa Management System',
+      description: 'A comprehensive management system for tracking and managing operations in the RIMA East Africa Limited.',
+      tags: ['PHP', 'MariaDB/MySQL', 'LAMP', 'phpmyadmin'],
+      github: 'https://github.com/Dickens12-derrick/Rima-East-Africa-Management-System.git',
+      demo: '#'
+    },
+    {
+      title: 'Busiime Seed Sec Sch Website',
+      description: 'A website for Busiime Seed Secondary School that provides information about the school, its programs, and its community.',
+      tags: ['HTML', 'CSS', 'JavaScript'],
+      github: 'https://github.com/Dickens12-derrick/Busiime-Seed-Sec-Sch.git',
       demo: '#'
     }
   ];
