@@ -25,7 +25,7 @@ repo/
 
 ## Configure the backend
 
-From `backend/`, create a `.env` file using `.env.example` as a reference. Set `GEMINI_API_KEY` (or `GEMINI_API_KEY_2`) as the primary provider, and optionally `OPENROUTER_API_KEY` as the fallback. `OWNER_NAME` and `OWNER_ROLE` are optional and default to Derrick's portfolio details. OpenAI is not used (`OPENAI_API_KEY` is ignored), so no OpenAI credits are needed.
+From `backend/`, create a `.env` file using `.env.example` as a reference. Set `OPENROUTER_API_KEY` for the primary provider. Gemini is an optional fallback; set `GEMINI_API_KEY` or `GEMINI_API_KEY_2`. `OWNER_NAME` and `OWNER_ROLE` are optional and default to Derrick's portfolio details. OpenAI is not used (`OPENAI_API_KEY` is ignored), so no OpenAI credits are needed.
 
 Install dependencies and start the API:
 
@@ -60,4 +60,4 @@ For deployments, set `VITE_AI_API_URL` in the frontend host's environment settin
 
 The backend allows the local Vite origins and `https://dickens-portfolio-chi.vercel.app` by default. Values in `CORS_ORIGINS` are added to that allowlist, so a Render environment setting that contains only local origins will not block the deployed portfolio.
 
-The backend tries **Gemini first** (`GEMINI_API_KEY` or `GEMINI_API_KEY_2`, default model `gemini-2.5-flash`), then **OpenRouter** (`OPENROUTER_API_KEY`, default free model `openrouter/free`), then local Markdown answers. Set these on the Render backend service along with optional `GEMINI_MODEL`, `OPENROUTER_BASE_URL`, `OPENROUTER_MODEL`, `OWNER_NAME`, `OWNER_ROLE`, `CORS_ORIGINS`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY`. On the Render frontend service set `VITE_AI_API_URL`. Provider errors are printed with `[GEMINI ERROR]` / `[OPENROUTER ERROR]` / `[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN` tags in Render Logs. The legacy `backend/setup_assistant.py` helper is disabled.
+The backend tries **OpenRouter first** using the fixed Free Models Router model `openrouter/free` at `https://openrouter.ai/api/v1/chat/completions`, then the optional **Gemini** fallback (`GEMINI_API_KEY` or `GEMINI_API_KEY_2`, default model `gemini-2.5-flash`), then local Markdown answers. On Render's backend service, keep `OPENROUTER_API_KEY`; optionally add `GEMINI_API_KEY` or `GEMINI_API_KEY_2` and `GEMINI_MODEL`. Other optional backend settings are `OWNER_NAME`, `OWNER_ROLE`, `CORS_ORIGINS`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY`. On the Render frontend service set `VITE_AI_API_URL`. Do not set the obsolete `OPENROUTER_MODEL` or `OPENROUTER_BASE_URL`; the Free Models Router endpoint and model are fixed by the backend. Provider failures are printed with `[OpenRouter ERROR]`, `[GEMINI ERROR]` (or a one-time `[GEMINI WARNING]` for 403 permission denial), and `[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN` tags in Render Logs. The legacy `backend/setup_assistant.py` helper is disabled.

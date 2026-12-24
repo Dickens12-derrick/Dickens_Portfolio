@@ -5,6 +5,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 os.environ["HF_HUB_DISABLE_XET"] = "1"
@@ -50,14 +51,8 @@ GEMINI_API_KEY, GEMINI_KEY_SOURCE = _select_gemini_key(
 )
 GEMINI_MODEL = _configured_value("GEMINI_MODEL", "gemini-2.5-flash")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_BASE_URL = _configured_value(
-    "OPENROUTER_BASE_URL",
-    "https://openrouter.ai/api/v1",
-).rstrip("/")
-OPENROUTER_MODEL = _configured_value(
-    "OPENROUTER_MODEL",
-    "openrouter/free",
-)
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_MODEL = "openrouter/free"
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
@@ -68,15 +63,18 @@ DATA_DIR = Path(__file__).parent / "data"
 KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+# The SDK appends /chat/completions to this fixed OpenRouter API base URL.
 openrouter_client = OpenAI(
     api_key=OPENROUTER_API_KEY,
     base_url=OPENROUTER_BASE_URL,
 ) if OPENROUTER_API_KEY else None
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 embed_model = None
+gemini_permission_denied = False
+gemini_permission_lock = Lock()
 
 startup_summary = (
-    "[STARTUP] Provider order: Gemini -> OpenRouter -> local Markdown answers | "
+    "[STARTUP] Provider order: OpenRouter -> Gemini -> local Markdown answers | "
     f"Gemini configured={bool(gemini_client)} (key={GEMINI_KEY_SOURCE}, model={GEMINI_MODEL}) | "
     f"OpenRouter configured={bool(openrouter_client)} (model={OPENROUTER_MODEL}) | "
     f"Supabase configured={bool(supabase)} | OpenAI disabled"
@@ -274,6 +272,22 @@ def _provider_error_details(exc: Exception) -> str:
     if body:
         parts.append(f"body={str(body)[:500]}")
     return " | ".join(parts)
+
+
+def _is_gemini_permission_denied(exc: Exception) -> bool:
+    details = str(exc).upper()
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    return str(status) == "403" or "PERMISSION_DENIED" in details
+
+
+def _disable_gemini_after_permission_denied() -> bool:
+    """Disable Gemini once and report whether this call should emit the warning."""
+    global gemini_permission_denied
+    with gemini_permission_lock:
+        if gemini_permission_denied:
+            return False
+        gemini_permission_denied = True
+        return True
 
 
 def clean_chat_reply(text: str) -> str:
@@ -693,9 +707,10 @@ def health_check():
     return {
         "status": "ok",
         "configured": configured,
-        "provider_order": ["gemini", "openrouter"],
+        "provider_order": ["openrouter", "gemini"],
         "openai_enabled": False,
         "gemini_configured": bool(gemini_client),
+        "gemini_permission_denied": gemini_permission_denied,
         "gemini_key_source": GEMINI_KEY_SOURCE,
         "gemini_model": GEMINI_MODEL,
         "openrouter_configured": bool(openrouter_client),
@@ -723,10 +738,10 @@ def chat_endpoint(payload: ChatRequest):
     action_taken = None
     errors = []
     providers = []
-    if gemini_client:
-        providers.append(("Gemini", generate_with_gemini))
     if openrouter_client:
         providers.append(("OpenRouter", generate_with_openrouter))
+    if gemini_client and not gemini_permission_denied:
+        providers.append(("Gemini", generate_with_gemini))
 
     for provider_name, generate in providers:
         try:
@@ -745,12 +760,23 @@ def chat_endpoint(payload: ChatRequest):
             print(f"[PORTFOLIO AI] Provider used: {provider_name}", flush=True)
             break
         except Exception as exc:
+            if provider_name == "Gemini" and _is_gemini_permission_denied(exc):
+                if _disable_gemini_after_permission_denied():
+                    warning = (
+                        "Gemini fallback disabled for this process after 403 PERMISSION_DENIED; "
+                        "check Google project free-tier access."
+                    )
+                    logger.warning("[GEMINI WARNING] %s", warning)
+                    print(f"[GEMINI WARNING] {warning}", flush=True)
+                continue
             errors.append(f"{provider_name}: {exc}")
             logger.exception("[PORTFOLIO AI] [%s ERROR] %s", provider_name, exc)
             print(f"[PORTFOLIO AI] [{provider_name} ERROR] {type(exc).__name__}: {exc}", flush=True)
 
     if reply_text is None:
         errors_summary = " | ".join(errors) if errors else "no AI provider keys configured"
+        if gemini_permission_denied and not errors:
+            errors_summary = "Gemini fallback disabled after 403 PERMISSION_DENIED"
         logger.error("[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN: %s", errors_summary)
         print(f"[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN: {errors_summary}", flush=True)
         reply_text = clean_chat_reply(generate_from_markdown(payload.message))
