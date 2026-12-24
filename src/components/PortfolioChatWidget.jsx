@@ -18,6 +18,128 @@ const welcomeMessage = {
   text: "Hi! I'm Derrick's portfolio assistant. Ask me about his studies, skills, projects, or how to get in touch."
 };
 
+const MARKDOWN_TOKEN = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+const SAFE_URL = /^(https?:\/\/|mailto:|tel:)/i;
+
+function renderInlineMarkdown(text, keyPrefix) {
+  const nodes = [];
+  let lastIndex = 0;
+
+  for (const match of text.matchAll(MARKDOWN_TOKEN)) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    const key = `${keyPrefix}-${match.index}`;
+
+    if (token.startsWith('**')) {
+      nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith('*')) {
+      nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
+    } else if (token.startsWith('`')) {
+      nodes.push(<code key={key}>{token.slice(1, -1)}</code>);
+    } else {
+      const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (link) {
+        nodes.push(SAFE_URL.test(link[2].trim())
+          ? (
+              <a key={key} href={link[2].trim()} target="_blank" rel="noopener noreferrer">
+                {link[1]}
+              </a>
+            )
+          : link[1]);
+      } else {
+        nodes.push(token);
+      }
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function renderMarkdown(text) {
+  const lines = String(text ?? '').split('\n');
+  const blocks = [];
+  let paragraph = [];
+  let list = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const items = paragraph;
+    paragraph = [];
+    blocks.push(
+      <p key={`p-${blocks.length}`}>
+        {items.map((line, index) => (
+          <span key={`line-${index}`}>
+            {index > 0 && <br />}
+            {renderInlineMarkdown(line, `p-${blocks.length}-${index}`)}
+          </span>
+        ))}
+      </p>
+    );
+  };
+
+  const flushList = () => {
+    if (!list) return;
+    const { tag, items } = list;
+    list = null;
+    const children = items.map((item, index) => (
+      <li key={`li-${index}`}>{renderInlineMarkdown(item, `l-${blocks.length}-${index}`)}</li>
+    ));
+    blocks.push(tag === 'ol'
+      ? <ol key={`l-${blocks.length}`}>{children}</ol>
+      : <ul key={`l-${blocks.length}`}>{children}</ul>);
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    if (line.startsWith('```')) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = line.match(/^#{1,6}\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      blocks.push(
+        <p className="portfolio-chat__heading" key={`h-${blocks.length}`}>
+          {renderInlineMarkdown(heading[1], `h-${blocks.length}`)}
+        </p>
+      );
+      continue;
+    }
+    const bullet = line.match(/^[-*+]\s+(.+)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.+)$/);
+    const listItem = bullet || numbered;
+    if (listItem) {
+      flushParagraph();
+      const tag = bullet ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [] };
+      }
+      list.items.push(listItem[1]);
+      continue;
+    }
+    flushList();
+    paragraph.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+  return blocks;
+}
+
 export default function PortfolioChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState([welcomeMessage]);
@@ -171,7 +293,9 @@ export default function PortfolioChatWidget() {
               className={`portfolio-chat__message portfolio-chat__message--${message.role}`}
               key={message.id}
             >
-              {message.text}
+              {message.role === 'assistant'
+                ? <div className="portfolio-chat__markdown">{renderMarkdown(message.text)}</div>
+                : message.text}
               {message.badge && (
                 <span className="portfolio-chat__badge">{message.badge}</span>
               )}

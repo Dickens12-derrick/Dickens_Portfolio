@@ -27,11 +27,130 @@ function closeChat() {
   chatToggle.focus();
 }
 
+const MARKDOWN_TOKEN = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+const SAFE_URL = /^(https?:\/\/|mailto:|tel:)/i;
+
+function appendInlineMarkdown(parent, text) {
+  const value = String(text ?? '');
+  let lastIndex = 0;
+
+  for (const match of value.matchAll(MARKDOWN_TOKEN)) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(value.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    let node = null;
+
+    if (token.startsWith('**')) {
+      node = document.createElement('strong');
+      node.textContent = token.slice(2, -2);
+    } else if (token.startsWith('*')) {
+      node = document.createElement('em');
+      node.textContent = token.slice(1, -1);
+    } else if (token.startsWith('`')) {
+      node = document.createElement('code');
+      node.textContent = token.slice(1, -1);
+    } else {
+      const link = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (link) {
+        if (SAFE_URL.test(link[2].trim())) {
+          node = document.createElement('a');
+          node.href = link[2].trim();
+          node.target = '_blank';
+          node.rel = 'noopener noreferrer';
+          node.textContent = link[1];
+        } else {
+          node = document.createTextNode(link[1]);
+        }
+      }
+    }
+
+    parent.append(node || document.createTextNode(token));
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < value.length) {
+    parent.append(document.createTextNode(value.slice(lastIndex)));
+  }
+}
+
+function renderMarkdownInto(element, text) {
+  element.replaceChildren();
+  const lines = String(text ?? '').split('\n');
+  let paragraph = [];
+  let list = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const block = document.createElement('p');
+    paragraph.forEach((line, index) => {
+      if (index > 0) block.append(document.createElement('br'));
+      appendInlineMarkdown(block, line);
+    });
+    element.append(block);
+    paragraph = [];
+  };
+
+  const flushList = () => {
+    if (!list) return;
+    const block = document.createElement(list.tag);
+    for (const item of list.items) {
+      const li = document.createElement('li');
+      appendInlineMarkdown(li, item);
+      block.append(li);
+    }
+    element.append(block);
+    list = null;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    if (line.startsWith('```')) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = line.match(/^#{1,6}\s+(.+)$/);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const block = document.createElement('p');
+      block.className = 'message-heading';
+      appendInlineMarkdown(block, heading[1]);
+      element.append(block);
+      continue;
+    }
+    const bullet = line.match(/^[-*+]\s+(.+)$/);
+    const numbered = line.match(/^\d+[.)]\s+(.+)$/);
+    const listItem = bullet || numbered;
+    if (listItem) {
+      flushParagraph();
+      const tag = bullet ? 'ul' : 'ol';
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [] };
+      }
+      list.items.push(listItem[1]);
+      continue;
+    }
+    flushList();
+    paragraph.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+}
+
 function addMessage(role, text, id = '') {
   const message = document.createElement('div');
   message.className = `message message-${role}`;
   if (id) message.dataset.messageId = id;
-  message.textContent = text;
+  renderMarkdownInto(message, text);
   chatMessages.append(message);
   chatMessages.scrollTop = chatMessages.scrollHeight;
   return message;
@@ -89,7 +208,7 @@ async function sendMessage(messageText) {
     }
 
     localStorage.setItem(THREAD_STORAGE_KEY, data.thread_id);
-    pendingMessage.textContent = data.reply;
+    renderMarkdownInto(pendingMessage, data.reply);
   } catch (error) {
     pendingMessage.textContent = `I couldn't reach the portfolio assistant: ${
       error instanceof Error ? error.message : 'An unexpected error occurred.'

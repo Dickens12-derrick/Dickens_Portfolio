@@ -1,7 +1,20 @@
+import importlib
+import io
+import os
 import unittest
-from unittest.mock import patch
+from contextlib import redirect_stdout
+from unittest.mock import MagicMock, patch
 
-from app import ChatRequest, chat_endpoint, generate_from_markdown
+import app
+from app import (
+    ChatRequest,
+    build_system_instructions,
+    chat_endpoint,
+    clean_chat_reply,
+    generate_from_markdown,
+    health_check,
+    retrieve_local_context,
+)
 
 
 class MarkdownAssistantReplyTests(unittest.TestCase):
@@ -31,6 +44,12 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
         self.assertNotIn("E Katale", reply)
         self.assertNotIn("**", reply)
 
+    def test_specific_project_database_question_does_not_guess(self):
+        reply = generate_from_markdown("What database does the Daily Planner App use?")
+
+        self.assertIn("does not specify", reply)
+        self.assertNotIn("timetable", reply)
+
     def test_general_projects_question_gets_a_short_project_list(self):
         reply = generate_from_markdown("Tell me about Derrick's projects.")
 
@@ -43,6 +62,29 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
         self.assertIn("ddickensomoding@gmail.com", reply)
         self.assertNotIn("[resume.md]", reply)
+
+    def test_whatsapp_question_returns_the_whatsapp_link(self):
+        reply = generate_from_markdown("How can I contact Derrick on WhatsApp?")
+
+        self.assertIn("https://wa.me/256742258343", reply)
+
+    def test_collaboration_intent_asks_for_details(self):
+        reply = generate_from_markdown("I want to collaborate with Derrick.")
+
+        self.assertIn("name, email address", reply)
+        self.assertNotIn("You can reach Derrick here", reply)
+
+    def test_location_question_returns_the_documented_location(self):
+        reply = generate_from_markdown("Where is Derrick based?")
+
+        self.assertIn("Uganda", reply)
+        self.assertNotIn("API", reply)
+
+    def test_java_question_does_not_match_javascript(self):
+        reply = generate_from_markdown("What does Derrick know about Java?")
+
+        self.assertIn("Java, Kotlin", reply)
+        self.assertNotIn("JavaScript", reply)
 
     def test_general_ict_question_uses_the_faq(self):
         reply = generate_from_markdown("What is an API?")
@@ -65,6 +107,149 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
         reply = generate_from_markdown("When did Derrick graduate?")
 
         self.assertIn("does not specify", reply)
+
+    def test_fallback_answers_never_contain_raw_markdown_headings(self):
+        for question in (
+            "How can I contact Derrick?",
+            "Tell me about Derrick's projects.",
+            "What technologies does Derrick work with?",
+            "What is an API?",
+        ):
+            reply = generate_from_markdown(question)
+            self.assertNotIn("#", reply, f"Raw heading in fallback for: {question}")
+            self.assertNotIn("**", reply, f"Raw bold marker in fallback for: {question}")
+            self.assertNotIn("[profile.md]", reply)
+
+
+class ProviderConfigurationTests(unittest.TestCase):
+    def test_gemini_key_2_is_used_when_primary_key_is_missing(self):
+        env = {
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEY_2": "secondary-test-key",
+            "OPENROUTER_API_KEY": "",
+            "SUPABASE_URL": "",
+            "SUPABASE_SERVICE_ROLE_KEY": "",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            reloaded = importlib.reload(app)
+            self.assertEqual(reloaded.GEMINI_API_KEY, "secondary-test-key")
+            self.assertEqual(reloaded.GEMINI_KEY_SOURCE, "GEMINI_API_KEY_2")
+            self.assertEqual(reloaded.OPENROUTER_MODEL, "openrouter/free")
+            self.assertIsNotNone(reloaded.gemini_client)
+        importlib.reload(app)
+
+    def test_primary_gemini_key_wins_over_secondary(self):
+        env = {
+            "GEMINI_API_KEY": "primary-test-key",
+            "GEMINI_API_KEY_2": "secondary-test-key",
+            "OPENROUTER_API_KEY": "",
+            "SUPABASE_URL": "",
+            "SUPABASE_SERVICE_ROLE_KEY": "",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            reloaded = importlib.reload(app)
+            self.assertEqual(reloaded.GEMINI_API_KEY, "primary-test-key")
+            self.assertEqual(reloaded.GEMINI_KEY_SOURCE, "GEMINI_API_KEY")
+        importlib.reload(app)
+
+    def test_health_reports_provider_priority_and_openai_disabled(self):
+        with patch("app.supabase", None):
+            data = health_check()
+        self.assertEqual(data["provider_order"], ["gemini", "openrouter"])
+        self.assertFalse(data["openai_enabled"])
+        self.assertEqual(data["openrouter_model"], "openrouter/free")
+
+    def test_relevant_markdown_is_passed_as_system_context(self):
+        context = retrieve_local_context("How can I contact Derrick?")
+        instructions = build_system_instructions(context)
+
+        self.assertIn("ddickensomoding@gmail.com", instructions)
+        self.assertIn("+256 742 258 343", instructions)
+        self.assertIn("linkedin.com/in/derrick-dickens-omoding-19278840b", instructions)
+        self.assertIn("NEVER dump raw Markdown file contents", instructions)
+
+
+class ProviderPriorityAndLoggingTests(unittest.TestCase):
+    def test_gemini_is_tried_before_openrouter_and_logs_success(self):
+        gemini = MagicMock(return_value=("You can reach Derrick at ddickensomoding@gmail.com, +256 742 258 343, and on LinkedIn.", None))
+        openrouter = MagicMock()
+        stdout = io.StringIO()
+        with (
+            patch("app.gemini_client", object()),
+            patch("app.openrouter_client", object()),
+            patch("app.supabase", None),
+            patch("app.generate_with_gemini", gemini),
+            patch("app.generate_with_openrouter", openrouter),
+            redirect_stdout(stdout),
+        ):
+            response = chat_endpoint(ChatRequest(message="How can I contact Derrick?"))
+
+        gemini.assert_called_once()
+        openrouter.assert_not_called()
+        self.assertIn("ddickensomoding@gmail.com", response.reply)
+        self.assertIn("Provider used: Gemini", stdout.getvalue())
+
+    def test_gemini_error_is_logged_before_openrouter_fallback(self):
+        gemini = MagicMock(side_effect=RuntimeError("Gemini (gemini-2.5-flash) failed: 429 quota exceeded | status=429"))
+        openrouter = MagicMock(return_value=("OpenRouter answered naturally.", None))
+        stdout = io.StringIO()
+        with (
+            patch("app.gemini_client", object()),
+            patch("app.openrouter_client", object()),
+            patch("app.supabase", None),
+            patch("app.generate_with_gemini", gemini),
+            patch("app.generate_with_openrouter", openrouter),
+            redirect_stdout(stdout),
+        ):
+            response = chat_endpoint(ChatRequest(message="Hello!"))
+
+        gemini.assert_called_once()
+        openrouter.assert_called_once()
+        self.assertEqual(response.reply, "OpenRouter answered naturally.")
+        logs = stdout.getvalue()
+        self.assertIn("[Gemini ERROR]", logs)
+        self.assertIn("429 quota exceeded", logs)
+        self.assertIn("Provider used: OpenRouter", logs)
+
+    def test_provider_errors_log_when_falling_back_to_local_markdown(self):
+        stdout = io.StringIO()
+        with (
+            patch("app.gemini_client", object()),
+            patch("app.openrouter_client", object()),
+            patch("app.supabase", None),
+            patch("app.generate_with_gemini", side_effect=RuntimeError("Gemini failed: 403 forbidden")),
+            patch("app.generate_with_openrouter", side_effect=RuntimeError("OpenRouter failed: 402 payment required")),
+            redirect_stdout(stdout),
+        ):
+            response = chat_endpoint(ChatRequest(message="How can I contact Derrick?"))
+
+        self.assertIn("ddickensomoding@gmail.com", response.reply)
+        self.assertNotIn("#", response.reply)
+        logs = stdout.getvalue()
+        self.assertIn("[Gemini ERROR]", logs)
+        self.assertIn("[OpenRouter ERROR]", logs)
+        self.assertIn("FALLBACK TO LOCAL MARKDOWN", logs)
+
+    def test_raw_markdown_dump_from_provider_is_rejected(self):
+        raw_dump = "# [profile.md]\n## Overview\nDerrick is a student.\n## Skills\nReact\n## Contact\nEmail"
+        openrouter = MagicMock(return_value=(raw_dump, None))
+        stdout = io.StringIO()
+        with (
+            patch("app.gemini_client", None),
+            patch("app.openrouter_client", object()),
+            patch("app.supabase", None),
+            patch("app.generate_with_openrouter", openrouter),
+            redirect_stdout(stdout),
+        ):
+            response = chat_endpoint(ChatRequest(message="How can I contact Derrick?"))
+
+        self.assertIn("ddickensomoding@gmail.com", response.reply)
+        self.assertNotIn("#", response.reply)
+        self.assertIn("raw Markdown dump detected", stdout.getvalue())
+
+    def test_clean_chat_reply_strips_heading_markers_and_source_labels(self):
+        reply = clean_chat_reply("## [profile.md]\n# Contact\nEmail: ddickensomoding@gmail.com")
+        self.assertEqual(reply, "Contact\nEmail: ddickensomoding@gmail.com")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,6 @@
+import functools
 import json
+import logging
 import os
 import re
 from datetime import datetime, timezone
@@ -14,13 +16,25 @@ from fastapi.staticfiles import StaticFiles
 from fastembed import TextEmbedding
 from google import genai
 from google.genai import types
+# The OpenAI SDK is used only as an OpenAI-compatible client for OpenRouter.
+# No OPENAI_API_KEY is read or used anywhere in this API.
 from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 from supabase import create_client
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger("portfolio_assistant")
+
 load_dotenv()
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY_2") or "").strip()
+GEMINI_KEY_SOURCE = "GEMINI_API_KEY" if os.getenv("GEMINI_API_KEY", "").strip() else (
+    "GEMINI_API_KEY_2" if os.getenv("GEMINI_API_KEY_2", "").strip() else None
+)
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = os.getenv(
     "OPENROUTER_BASE_URL",
@@ -28,7 +42,7 @@ OPENROUTER_BASE_URL = os.getenv(
 ).strip().rstrip("/")
 OPENROUTER_MODEL = os.getenv(
     "OPENROUTER_MODEL",
-    "qwen/qwen3-coder:free",
+    "openrouter/free",
 ).strip()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
@@ -46,6 +60,15 @@ openrouter_client = OpenAI(
 ) if OPENROUTER_API_KEY else None
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
 embed_model = None
+
+startup_summary = (
+    "[STARTUP] Provider order: Gemini -> OpenRouter -> local Markdown answers | "
+    f"Gemini configured={bool(gemini_client)} (key={GEMINI_KEY_SOURCE}, model={GEMINI_MODEL}) | "
+    f"OpenRouter configured={bool(openrouter_client)} (model={OPENROUTER_MODEL}) | "
+    f"Supabase configured={bool(supabase)} | OpenAI disabled"
+)
+logger.info(startup_summary)
+print(startup_summary, flush=True)
 
 default_cors_origins = [
     "http://localhost:5173",
@@ -86,19 +109,58 @@ def load_markdown_sections() -> list[tuple[str, str]]:
     return sections
 
 
+CONTEXT_STOPWORDS = {
+    "a", "an", "and", "are", "about", "can", "could", "do", "does", "for", "from",
+    "he", "her", "him", "his", "how", "i", "in", "is", "it", "me", "my", "of", "on",
+    "or", "please", "she", "tell", "the", "their", "this", "to", "was", "were", "what",
+    "when", "where", "which", "who", "with", "would", "you", "your",
+}
+
+
+def _split_markdown_sections(source: str, text: str) -> list[tuple[str, str]]:
+    """Split a Markdown document into heading-keyed context chunks."""
+    chunks = []
+    title = source
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            if lines:
+                body = "\n".join(lines).strip()
+                if body:
+                    chunks.append((title, body))
+            title = f"{source} - {line.lstrip('# ').strip()}"
+            lines = []
+        else:
+            lines.append(line)
+    body = "\n".join(lines).strip()
+    if body:
+        chunks.append((title, body))
+    return chunks
+
+
 def retrieve_local_context(query: str, max_chars: int = 12000) -> str:
+    """Select relevant Markdown sections to pass to the LLM as system context."""
     sections = load_markdown_sections()
     if not sections:
         return "No portfolio Markdown dataset is currently available."
 
-    query_terms = set(re.findall(r"[a-zA-Z0-9]+", query.lower()))
+    query_terms = set(re.findall(r"[a-zA-Z0-9]+", query.lower())) - CONTEXT_STOPWORDS
+    chunks = [
+        (label, body)
+        for source, text in sections
+        for label, body in _split_markdown_sections(source, text)
+    ]
+
     ranked = []
-    for source, text in sections:
-        text_terms = set(re.findall(r"[a-zA-Z0-9]+", text.lower()))
-        score = len(query_terms & text_terms)
-        if any(term in source.lower() for term in query_terms):
-            score += 3
-        ranked.append((score, source, text))
+    for label, body in chunks:
+        label_terms = set(re.findall(r"[a-zA-Z0-9]+", label.lower())) - CONTEXT_STOPWORDS
+        body_terms = set(re.findall(r"[a-zA-Z0-9]+", body.lower()))
+        score = len(query_terms & body_terms) + 3 * len(query_terms & label_terms)
+        if score:
+            ranked.append((score, label, body))
+
+    if not ranked:
+        ranked = [(0, source, text) for source, text in sections]
 
     ranked.sort(key=lambda item: item[0], reverse=True)
     output = []
@@ -144,7 +206,8 @@ def retrieve_portfolio_context(query: str, match_threshold: float = 0.45, match_
             )
             return f"{vector_context}\n\n---\n\nLOCAL PORTFOLIO DATASET:\n{local_context}"
     except Exception as exc:
-        print(f"[PORTFOLIO CONTEXT] Vector retrieval unavailable: {exc}")
+        logger.warning("[PORTFOLIO CONTEXT] Vector retrieval unavailable: %s", exc)
+        print(f"[PORTFOLIO CONTEXT] Vector retrieval unavailable: {exc}", flush=True)
     return local_context
 
 
@@ -154,14 +217,14 @@ You are the AI Portfolio Representative for {OWNER_NAME}, a {OWNER_ROLE}.
 Help recruiters, clients, and collaborators learn about {OWNER_NAME}'s skills, work experience, and projects.
 
 RULES:
-1. Ground factual claims about Derrick strictly in the RETRIEVED PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
-2. Answer the specific question directly. Include only the relevant facts; do not repeat whole documents or expose filenames, source labels, or internal retrieval details.
-3. The current local Markdown dataset is authoritative if it conflicts with older vector-search results. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge.
-4. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
-5. Respond naturally to greetings, thanks, and casual conversation. These do not need to be supported by the portfolio. Then invite the visitor to ask about Derrick or general ICT topics.
-6. Keep responses concise, friendly, and well-structured.
+1. Ground factual claims about {OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
+2. Answer ONLY the visitor's specific question in natural, concise prose or short bullet points. For example, when asked how to contact {OWNER_NAME}, directly give his email, phone, and LinkedIn from the knowledge—do not paste whole documents.
+3. NEVER dump raw Markdown file contents, `#` or `##` heading markers, filenames, source labels like [profile.md], or internal retrieval details into the reply. Use plain sentences or simple bullets instead of Markdown headings.
+4. The current local Markdown dataset is authoritative if it conflicts with older vector-search results. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge.
+5. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
+6. Respond naturally to greetings, thanks, and casual conversation. These do not need to be supported by the portfolio. Then invite the visitor to ask about {OWNER_NAME} or general ICT topics.
 
-RETRIEVED PORTFOLIO KNOWLEDGE:
+PORTFOLIO KNOWLEDGE (context only — never return this verbatim):
 {portfolio_context}
 """
 
@@ -182,8 +245,39 @@ def submit_contact_inquiry(
     }
     with open(INQUIRIES_LOG, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
-    print(f"[PORTFOLIO LEAD] {visitor_name} <{visitor_email}> ({inquiry_type}): {message}")
+    print(f"[PORTFOLIO LEAD] {visitor_name} <{visitor_email}> ({inquiry_type}): {message}", flush=True)
     return f"Inquiry saved! {OWNER_NAME} will reply to {visitor_email} soon."
+
+
+def _provider_error_details(exc: Exception) -> str:
+    """Summarise an SDK/HTTP error without leaking request headers or API keys."""
+    parts = [str(exc)]
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status is not None:
+        parts.append(f"status={status}")
+    response = getattr(exc, "response", None)
+    body = getattr(response, "text", None) if response is not None else None
+    if body:
+        parts.append(f"body={str(body)[:500]}")
+    return " | ".join(parts)
+
+
+def clean_chat_reply(text: str) -> str:
+    """Strip raw Markdown heading markers and source labels from outgoing replies."""
+    cleaned = re.sub(r"(?m)^\s*#{1,6}\s*", "", str(text or ""))
+    cleaned = re.sub(r"\[(?:profile|resume|projects|ict_faq_and_advice)\.md\]", "", cleaned, flags=re.IGNORECASE)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def looks_like_raw_dump(text: str) -> bool:
+    """Detect accidental raw Markdown file dumps from a provider."""
+    source_labels = re.findall(
+        r"\[(?:profile|resume|projects|ict_faq_and_advice)\.md\]",
+        str(text or ""),
+        flags=re.IGNORECASE,
+    )
+    headings = re.findall(r"(?m)^\s*#{1,3}\s+\S", str(text or ""))
+    return len(source_labels) >= 1 or len(headings) >= 3
 
 
 def generate_with_gemini(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
@@ -194,17 +288,28 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
         )
         for m in history
     ]
-    chat = gemini_client.chats.create(
-        model="gemini-2.5-flash",
-        history=gemini_history,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instructions,
-            tools=[submit_contact_inquiry],
-        ),
-    )
-    response = chat.send_message(user_message)
-    action_taken = "inquiry_saved" if "Inquiry saved!" in str(chat.get_history()[-2:]) else None
-    return response.text or "Done!", action_taken
+    inquiry_state = {"saved": False}
+
+    @functools.wraps(submit_contact_inquiry)
+    def tracked_submit_contact_inquiry(*args, **kwargs):
+        result = submit_contact_inquiry(*args, **kwargs)
+        inquiry_state["saved"] = True
+        return result
+
+    try:
+        chat = gemini_client.chats.create(
+            model=GEMINI_MODEL,
+            history=gemini_history,
+            config=types.GenerateContentConfig(
+                system_instruction=system_instructions,
+                tools=[tracked_submit_contact_inquiry],
+            ),
+        )
+        response = chat.send_message(user_message)
+    except Exception as exc:
+        raise RuntimeError(f"Gemini ({GEMINI_MODEL}) failed: {_provider_error_details(exc)}") from exc
+
+    return response.text or "Done!", ("inquiry_saved" if inquiry_state["saved"] else None)
 
 
 OPENROUTER_TOOLS = [
@@ -234,41 +339,59 @@ OPENROUTER_TOOLS = [
 
 def generate_with_openrouter(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
     messages = [{"role": "system", "content": system_instructions}] + history + [{"role": "user", "content": user_message}]
-    completion = openrouter_client.chat.completions.create(
-        model=OPENROUTER_MODEL,
-        messages=messages,
-        tools=OPENROUTER_TOOLS,
-        tool_choice="auto",
-    )
-    assistant_msg = completion.choices[0].message
-    action_taken = None
+    try:
+        try:
+            completion = openrouter_client.chat.completions.create(
+                model=OPENROUTER_MODEL,
+                messages=messages,
+                tools=OPENROUTER_TOOLS,
+                tool_choice="auto",
+            )
+        except Exception as exc:
+            # Some free OpenRouter models do not support tool calling.
+            if getattr(exc, "status_code", None) == 400 and "tool" in str(exc).lower():
+                print(
+                    f"[OPENROUTER] Tools unsupported by {OPENROUTER_MODEL}; retrying without tools.",
+                    flush=True,
+                )
+                completion = openrouter_client.chat.completions.create(
+                    model=OPENROUTER_MODEL,
+                    messages=messages,
+                )
+            else:
+                raise
 
-    if assistant_msg.tool_calls:
-        messages.append(
-            {
-                "role": "assistant",
-                "content": assistant_msg.content or "",
-                "tool_calls": [tool_call.model_dump() for tool_call in assistant_msg.tool_calls],
-            }
-        )
-        for tool_call in assistant_msg.tool_calls:
-            if tool_call.function.name == "submit_contact_inquiry":
-                args = json.loads(tool_call.function.arguments)
-                tool_result = submit_contact_inquiry(**args)
-                action_taken = "inquiry_saved"
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": tool_result,
-                })
+        assistant_msg = completion.choices[0].message
+        action_taken = None
 
-        followup = openrouter_client.chat.completions.create(
-            model=OPENROUTER_MODEL,
-            messages=messages,
-        )
-        return followup.choices[0].message.content or "Done!", action_taken
+        if assistant_msg.tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": assistant_msg.content or "",
+                    "tool_calls": [tool_call.model_dump() for tool_call in assistant_msg.tool_calls],
+                }
+            )
+            for tool_call in assistant_msg.tool_calls:
+                if tool_call.function.name == "submit_contact_inquiry":
+                    args = json.loads(tool_call.function.arguments)
+                    tool_result = submit_contact_inquiry(**args)
+                    action_taken = "inquiry_saved"
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": tool_result,
+                    })
 
-    return assistant_msg.content or "Done!", action_taken
+            followup = openrouter_client.chat.completions.create(
+                model=OPENROUTER_MODEL,
+                messages=messages,
+            )
+            return followup.choices[0].message.content or "Done!", action_taken
+
+        return assistant_msg.content or "Done!", action_taken
+    except Exception as exc:
+        raise RuntimeError(f"OpenRouter ({OPENROUTER_MODEL}) failed: {_provider_error_details(exc)}") from exc
 
 
 def _markdown_sections(text: str) -> list[tuple[str, str]]:
@@ -289,8 +412,21 @@ def _markdown_sections(text: str) -> list[tuple[str, str]]:
 
 
 def _plain_markdown(text: str) -> str:
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
-    return re.sub(r"\*\*(.*?)\*\*", r"\1", text).strip()
+    # Turn links into readable text, keeping raw URLs when there is no label.
+    text = re.sub(
+        r"\[([^\]]+)\]\(([^)]+)\)",
+        lambda match: (
+            match.group(1)
+            if match.group(2).lower().startswith(("mailto:", "tel:"))
+            else f"{match.group(1)} ({match.group(2)})"
+        ),
+        text,
+    )
+    text = re.sub(r"(?m)^\s*#{1,6}\s*", "", text)
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"(?<!\w)[*_]([^*_\n]+)[*_](?!\w)", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    return text.strip()
 
 
 def _markdown_value(line: str) -> str:
@@ -332,11 +468,14 @@ def _contact_answer(query: str, profile: str, resume: str) -> str:
     phone_match = re.search(r"\+256[\d\s()-]{8,}", details)
     linkedin_match = re.search(r"https?://(?:www\.)?linkedin\.com/\S+", details)
     github_match = re.search(r"https?://github\.com/\S+", details)
+    whatsapp_match = re.search(r"https?://(?:www\.)?wa\.me/\S+", details)
     lowered = query.lower()
     requested = []
     if "email" in lowered:
         requested.append(("Email", email_match.group(0) if email_match else None))
-    if any(term in lowered for term in ("phone", "call", "number", "whatsapp")):
+    if "whatsapp" in lowered and whatsapp_match:
+        requested.append(("WhatsApp", whatsapp_match.group(0).rstrip(").")))
+    elif any(term in lowered for term in ("phone", "call", "number", "whatsapp")):
         requested.append(("Phone/WhatsApp", phone_match.group(0).strip() if phone_match else None))
     if "linkedin" in lowered:
         requested.append(("LinkedIn", linkedin_match.group(0).rstrip(").") if linkedin_match else None))
@@ -383,13 +522,8 @@ def _project_answer(query: str, projects: str) -> Optional[str]:
             selected = selected[:1]
         heading, description, lines, _ = selected[0]
         lowered = query.lower()
-        if "technolog" in lowered or "tech stack" in lowered:
-            technology = next(
-                (_markdown_value(line) for line in lines if line.lower().startswith("- **technologies:**")),
-                "",
-            )
-            if technology:
-                return f"{heading} uses {_plain_markdown(technology)}."
+        if "database" in lowered or "backend" in lowered:
+            return f"The portfolio does not specify the database or backend used for {heading}."
         if any(term in lowered for term in ("repository", "source", "source code", "github link")):
             source = next(
                 (
@@ -401,6 +535,13 @@ def _project_answer(query: str, projects: str) -> Optional[str]:
             )
             if source:
                 return f"{heading} source repository: {_plain_markdown(source)}"
+        if "technolog" in lowered or "tech stack" in lowered:
+            technology = next(
+                (_markdown_value(line) for line in lines if line.lower().startswith("- **technologies:**")),
+                "",
+            )
+            if technology:
+                return f"{heading} uses {_plain_markdown(technology)}."
         return f"{heading}: {_plain_markdown(description)}"
 
     if any(term in query.lower() for term in ("project", "built", "created", "website", "application", "app")):
@@ -425,10 +566,22 @@ def generate_from_markdown(query: str) -> str:
     faq = sections.get("ict_faq_and_advice.md", "")
     lowered = query.lower()
 
-    if any(term in lowered for term in ("contact", "email", "phone", "call", "hire", "reach", "whatsapp", "linkedin", "github", "connect", "message", "talk")):
+    if any(term in lowered for term in ("collaborate", "collaboration", "internship", "hire", "job offer", "work together")):
+        return (
+            "I'd be happy to help pass your message along. Please share your name, email address, "
+            "and a brief message so Derrick can follow up."
+        )
+
+    if any(term in lowered for term in ("contact", "email", "phone", "call", "reach", "whatsapp", "linkedin", "github", "message", "talk")):
         answer = _contact_answer(query, profile, resume)
         if answer:
             return answer
+
+    if any(term in lowered for term in ("where is", "where does", "location", "based in")):
+        location = _section_content(resume, ("contact",))
+        location_match = re.search(r"\bLocation:\s*([^\n]+)", location, re.IGNORECASE)
+        if location_match:
+            return f"Derrick is based in {_plain_markdown(location_match.group(1))}."
 
     project_answer = _project_answer(query, projects)
     if project_answer:
@@ -451,10 +604,10 @@ def generate_from_markdown(query: str) -> str:
             if requested_technologies:
                 matching_lines = [
                     line for line in skill_lines
-                    if any(term in line.lower() for term in requested_technologies)
+                    if any(re.search(rf"\b{re.escape(term)}\b", line.lower()) for term in requested_technologies)
                 ]
                 if matching_lines:
-                    return "Yes. " + _plain_markdown("\n".join(matching_lines))
+                    return "Derrick's portfolio lists " + _plain_markdown("\n".join(matching_lines))
                 return "That specific technology is not listed in Derrick's portfolio."
             if re.search(r"\b(?:know|familiar with|experienced with|experience with)\b", lowered):
                 return "That specific technology is not listed in Derrick's portfolio."
@@ -473,7 +626,9 @@ def generate_from_markdown(query: str) -> str:
     if faq:
         query_terms = set(re.findall(r"[a-z0-9]+", lowered)) - {
             "what", "is", "are", "the", "a", "an", "how", "does", "do", "i", "to",
-            "and", "of", "for", "in", "with", "can", "you", "explain",
+            "and", "of", "for", "in", "with", "can", "you", "explain", "where",
+            "derrick", "his", "her", "he", "she", "this", "that", "tell", "me",
+            "about", "please", "could", "would", "should", "use", "used",
         }
         ranked_faq = []
         for heading, content in _markdown_sections(faq):
@@ -482,8 +637,8 @@ def generate_from_markdown(query: str) -> str:
             score = len(query_terms & content_terms) + 3 * len(query_terms & heading_terms)
             if score:
                 ranked_faq.append((score, heading, content))
-        if ranked_faq:
-            ranked_faq.sort(key=lambda item: item[0], reverse=True)
+        ranked_faq.sort(key=lambda item: item[0], reverse=True)
+        if ranked_faq and ranked_faq[0][0] >= 2:
             _, heading, content = ranked_faq[0]
             return f"{heading.rstrip('?')}: {_plain_markdown(content)}"
 
@@ -524,8 +679,13 @@ def health_check():
     return {
         "status": "ok",
         "configured": configured,
-        "openrouter_configured": bool(openrouter_client),
+        "provider_order": ["gemini", "openrouter"],
+        "openai_enabled": False,
         "gemini_configured": bool(gemini_client),
+        "gemini_key_source": GEMINI_KEY_SOURCE,
+        "gemini_model": GEMINI_MODEL,
+        "openrouter_configured": bool(openrouter_client),
+        "openrouter_model": OPENROUTER_MODEL,
         "supabase_configured": bool(supabase),
         "markdown_configured": bool(markdown_files),
         "owner": OWNER_NAME,
@@ -548,24 +708,38 @@ def chat_endpoint(payload: ChatRequest):
     reply_text = None
     action_taken = None
     errors = []
-
+    providers = []
+    if gemini_client:
+        providers.append(("Gemini", generate_with_gemini))
     if openrouter_client:
-        try:
-            reply_text, action_taken = generate_with_openrouter(system_instructions, history, payload.message)
-        except Exception as exc:
-            errors.append(f"OpenRouter error: {exc}")
+        providers.append(("OpenRouter", generate_with_openrouter))
 
-    if reply_text is None and gemini_client:
+    for provider_name, generate in providers:
         try:
-            reply_text, action_taken = generate_with_gemini(system_instructions, history, payload.message)
+            candidate, action = generate(system_instructions, history, payload.message)
+            if not isinstance(candidate, str) or not candidate.strip():
+                raise ValueError("provider returned an empty reply")
+            if looks_like_raw_dump(candidate):
+                warning = f"{provider_name}: raw Markdown dump detected"
+                errors.append(warning)
+                logger.warning("[PORTFOLIO AI] [%s ERROR] %s", provider_name, warning)
+                print(f"[PORTFOLIO AI] [{provider_name} ERROR] {warning}", flush=True)
+                continue
+            reply_text = clean_chat_reply(candidate)
+            action_taken = action
+            logger.info("[PORTFOLIO AI] Reply generated with %s.", provider_name)
+            print(f"[PORTFOLIO AI] Provider used: {provider_name}", flush=True)
+            break
         except Exception as exc:
-            errors.append(f"Gemini error: {exc}")
+            errors.append(f"{provider_name}: {exc}")
+            logger.exception("[PORTFOLIO AI] [%s ERROR] %s", provider_name, exc)
+            print(f"[PORTFOLIO AI] [{provider_name} ERROR] {type(exc).__name__}: {exc}", flush=True)
 
     if reply_text is None:
-        reply_text = generate_from_markdown(payload.message)
-
-    if errors:
-        print(f"[PORTFOLIO AI] Provider fallback used: {' | '.join(errors)}")
+        errors_summary = " | ".join(errors) if errors else "no AI provider keys configured"
+        logger.error("[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN: %s", errors_summary)
+        print(f"[PORTFOLIO AI] FALLBACK TO LOCAL MARKDOWN: {errors_summary}", flush=True)
+        reply_text = clean_chat_reply(generate_from_markdown(payload.message))
 
     history.append({"role": "user", "content": payload.message})
     history.append({"role": "assistant", "content": reply_text})

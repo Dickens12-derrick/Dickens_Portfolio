@@ -568,7 +568,7 @@ h1 {
   padding: 0.7rem 0.85rem;
   border: 1px solid var(--border);
   border-radius: 1rem;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -581,6 +581,45 @@ h1 {
   align-self: flex-end;
   border-color: transparent;
   background: color-mix(in srgb, var(--accent) 20%, var(--bg-soft));
+  white-space: pre-wrap;
+}
+
+.message p {
+  margin: 0 0 0.45rem;
+  line-height: 1.55;
+}
+
+.message p:last-child,
+.message ul:last-child,
+.message ol:last-child {
+  margin-bottom: 0;
+}
+
+.message .message-heading {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.message ul,
+.message ol {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.15rem;
+}
+
+.message li {
+  margin: 0.15rem 0;
+}
+
+.message a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.message code {
+  padding: 0.05rem 0.25rem;
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  font-size: 0.85em;
 }
 
 .starter-prompts {
