@@ -152,6 +152,12 @@ class ProviderConfigurationTests(unittest.TestCase):
             self.assertEqual(reloaded.GEMINI_KEY_SOURCE, "GEMINI_API_KEY")
         importlib.reload(app)
 
+    def test_whitespace_primary_gemini_key_uses_secondary(self):
+        self.assertEqual(
+            app._select_gemini_key("   ", " secondary-test-key "),
+            ("secondary-test-key", "GEMINI_API_KEY_2"),
+        )
+
     def test_health_reports_provider_priority_and_openai_disabled(self):
         with patch("app.supabase", None):
             data = health_check()

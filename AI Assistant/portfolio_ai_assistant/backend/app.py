@@ -30,20 +30,34 @@ logger = logging.getLogger("portfolio_assistant")
 
 load_dotenv()
 
-GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY_2") or "").strip()
-GEMINI_KEY_SOURCE = "GEMINI_API_KEY" if os.getenv("GEMINI_API_KEY", "").strip() else (
-    "GEMINI_API_KEY_2" if os.getenv("GEMINI_API_KEY_2", "").strip() else None
+def _select_gemini_key(primary: Optional[str], secondary: Optional[str]) -> tuple[str, Optional[str]]:
+    primary_key = (primary or "").strip()
+    secondary_key = (secondary or "").strip()
+    if primary_key:
+        return primary_key, "GEMINI_API_KEY"
+    if secondary_key:
+        return secondary_key, "GEMINI_API_KEY_2"
+    return "", None
+
+
+def _configured_value(name: str, default: str) -> str:
+    return (os.getenv(name) or "").strip() or default
+
+
+GEMINI_API_KEY, GEMINI_KEY_SOURCE = _select_gemini_key(
+    os.getenv("GEMINI_API_KEY"),
+    os.getenv("GEMINI_API_KEY_2"),
 )
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = _configured_value("GEMINI_MODEL", "gemini-2.5-flash")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_BASE_URL = os.getenv(
+OPENROUTER_BASE_URL = _configured_value(
     "OPENROUTER_BASE_URL",
     "https://openrouter.ai/api/v1",
-).strip().rstrip("/")
-OPENROUTER_MODEL = os.getenv(
+).rstrip("/")
+OPENROUTER_MODEL = _configured_value(
     "OPENROUTER_MODEL",
     "openrouter/free",
-).strip()
+)
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
