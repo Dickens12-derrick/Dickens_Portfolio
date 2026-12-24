@@ -154,10 +154,12 @@ You are the AI Portfolio Representative for {OWNER_NAME}, a {OWNER_ROLE}.
 Help recruiters, clients, and collaborators learn about {OWNER_NAME}'s skills, work experience, and projects.
 
 RULES:
-1. Ground all answers strictly in the RETRIEVED PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
-2. If asked something not in the retrieved knowledge, politely say so and offer to pass a message to {OWNER_NAME} using `submit_contact_inquiry`.
-3. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
-4. Keep responses concise, friendly, and well-structured.
+1. Ground factual claims about Derrick strictly in the RETRIEVED PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
+2. Answer the specific question directly. Include only the relevant facts; do not repeat whole documents or expose filenames, source labels, or internal retrieval details.
+3. The current local Markdown dataset is authoritative if it conflicts with older vector-search results. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge.
+4. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
+5. Respond naturally to greetings, thanks, and casual conversation. These do not need to be supported by the portfolio. Then invite the visitor to ask about Derrick or general ICT topics.
+6. Keep responses concise, friendly, and well-structured.
 
 RETRIEVED PORTFOLIO KNOWLEDGE:
 {portfolio_context}
@@ -269,28 +271,231 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
     return assistant_msg.content or "Done!", action_taken
 
 
-def generate_from_markdown(query: str) -> str:
-    sections = load_markdown_sections()
-    lower_query = query.lower()
-    if any(term in lower_query for term in ("contact", "email", "phone", "hire", "reach", "whatsapp", "linkedin")):
-        preferred_names = ["profile.md", "resume.md"]
-    elif any(term in lower_query for term in ("project", "work", "built", "app", "website")):
-        preferred_names = ["projects.md"]
-    elif any(term in lower_query for term in ("skill", "technology", "technologies", "stack", "experience")):
-        preferred_names = ["profile.md", "resume.md"]
-    else:
-        preferred_names = ["profile.md", "projects.md", "resume.md"]
+def _markdown_sections(text: str) -> list[tuple[str, str]]:
+    sections = []
+    heading = ""
+    content = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if heading:
+                sections.append((heading, "\n".join(content).strip()))
+            heading = line[3:].strip()
+            content = []
+        elif heading:
+            content.append(line)
+    if heading:
+        sections.append((heading, "\n".join(content).strip()))
+    return sections
 
-    selected = [
-        f"[{source}]\n{text}"
-        for preferred_name in preferred_names
-        for source, text in sections
-        if source.lower() == preferred_name
-    ]
-    if selected:
-        context = "\n\n---\n\n".join(selected)
-        return f"{context[:10000].rstrip()}\n\nThis answer is from the portfolio's local Markdown dataset."
-    return retrieve_local_context(query, max_chars=5000)
+
+def _plain_markdown(text: str) -> str:
+    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
+    return re.sub(r"\*\*(.*?)\*\*", r"\1", text).strip()
+
+
+def _markdown_value(line: str) -> str:
+    return line.split(":", 1)[1].strip().lstrip("*").strip()
+
+
+def _is_social_message(query: str) -> Optional[str]:
+    message = re.sub(r"[^a-z\s']", " ", query.lower())
+    message = " ".join(message.split())
+    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening)( there)?", message):
+        return (
+            "Hi there! I'm doing well, thanks for asking. I can help with questions about "
+            "Derrick's skills, studies, projects, contact details, or general ICT topics."
+        )
+    if re.fullmatch(r"(thanks|thank you|thx)( so much)?", message):
+        return "You're welcome! What else would you like to know about Derrick or ICT?"
+    if re.fullmatch(r"(how are you|how's it going|what can you do|who are you)", message):
+        return (
+            "I'm Derrick's portfolio assistant. I can answer questions about his documented "
+            "skills, studies, projects, and contact details, as well as general ICT topics."
+        )
+    return None
+
+
+def _section_content(text: str, heading_terms: tuple[str, ...]) -> str:
+    for heading, content in _markdown_sections(text):
+        if any(term in heading.lower() for term in heading_terms):
+            return content
+    return ""
+
+
+def _contact_answer(query: str, profile: str, resume: str) -> str:
+    details = "\n".join((
+        _section_content(profile, ("portfolio and contact",)),
+        _section_content(resume, ("contact",)),
+        _section_content(resume, ("links",)),
+    ))
+    email_match = re.search(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", details)
+    phone_match = re.search(r"\+256[\d\s()-]{8,}", details)
+    linkedin_match = re.search(r"https?://(?:www\.)?linkedin\.com/\S+", details)
+    github_match = re.search(r"https?://github\.com/\S+", details)
+    lowered = query.lower()
+    requested = []
+    if "email" in lowered:
+        requested.append(("Email", email_match.group(0) if email_match else None))
+    if any(term in lowered for term in ("phone", "call", "number", "whatsapp")):
+        requested.append(("Phone/WhatsApp", phone_match.group(0).strip() if phone_match else None))
+    if "linkedin" in lowered:
+        requested.append(("LinkedIn", linkedin_match.group(0).rstrip(").") if linkedin_match else None))
+    if "github" in lowered:
+        requested.append(("GitHub", github_match.group(0).rstrip(").") if github_match else None))
+    if not requested:
+        requested = [
+            ("Email", email_match.group(0) if email_match else None),
+            ("Phone/WhatsApp", phone_match.group(0).strip() if phone_match else None),
+            ("LinkedIn", linkedin_match.group(0).rstrip(").") if linkedin_match else None),
+        ]
+    lines = [f"{label}: {value}" for label, value in requested if value]
+    return "You can reach Derrick here:\n" + "\n".join(lines) if lines else ""
+
+
+def _project_answer(query: str, projects: str) -> Optional[str]:
+    project_sections = _markdown_sections(projects)
+    query_terms = set(re.findall(r"[a-z0-9]+", query.lower())) - {
+        "tell", "about", "derrick", "his", "project", "projects", "what", "are",
+        "the", "built", "created", "list", "some", "me", "which", "technologies",
+        "technology", "used", "use", "for", "in", "of", "was", "were",
+    }
+    matches = []
+    for heading, content in project_sections:
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        description = next(
+            (
+                _markdown_value(line)
+                for line in lines
+                if line.lower().startswith(("- **overview:**", "- **purpose:**"))
+            ),
+            "",
+        )
+        heading_terms = set(re.findall(r"[a-z0-9]+", heading.lower()))
+        if description:
+            matches.append((heading, description, lines, len(query_terms & heading_terms)))
+    if not matches:
+        return None
+
+    best_score = max(score for _, _, _, score in matches)
+    if best_score:
+        selected = [item for item in matches if item[3] == best_score]
+        if len(selected) > 1:
+            selected = selected[:1]
+        heading, description, lines, _ = selected[0]
+        lowered = query.lower()
+        if "technolog" in lowered or "tech stack" in lowered:
+            technology = next(
+                (_markdown_value(line) for line in lines if line.lower().startswith("- **technologies:**")),
+                "",
+            )
+            if technology:
+                return f"{heading} uses {_plain_markdown(technology)}."
+        if any(term in lowered for term in ("repository", "source", "source code", "github link")):
+            source = next(
+                (
+                    _markdown_value(line)
+                    for line in lines
+                    if line.lower().startswith(("- **source:**", "- **repository:**"))
+                ),
+                "",
+            )
+            if source:
+                return f"{heading} source repository: {_plain_markdown(source)}"
+        return f"{heading}: {_plain_markdown(description)}"
+
+    if any(term in query.lower() for term in ("project", "built", "created", "website", "application", "app")):
+        return "Derrick's listed projects include:\n" + "\n".join(
+            f"- {heading}: {_plain_markdown(description)}"
+            for heading, description, _, _ in matches
+        )
+    return None
+
+
+def generate_from_markdown(query: str) -> str:
+    social_reply = _is_social_message(query)
+    if social_reply:
+        return social_reply
+
+    sections = dict()
+    for source, text in load_markdown_sections():
+        sections.setdefault(source.lower(), text)
+    profile = sections.get("profile.md", "")
+    resume = sections.get("resume.md", "")
+    projects = sections.get("projects.md", "")
+    faq = sections.get("ict_faq_and_advice.md", "")
+    lowered = query.lower()
+
+    if any(term in lowered for term in ("contact", "email", "phone", "call", "hire", "reach", "whatsapp", "linkedin", "github", "connect", "message", "talk")):
+        answer = _contact_answer(query, profile, resume)
+        if answer:
+            return answer
+
+    project_answer = _project_answer(query, projects)
+    if project_answer:
+        return project_answer
+
+    asks_about_skills = any(
+        term in lowered
+        for term in ("skill", "technology", "technologies", "tech stack", "framework", "programming language", "languages")
+    ) or bool(re.search(r"\b(?:know|familiar with|experienced with|experience with)\b", lowered))
+    if asks_about_skills:
+        skills = _section_content(profile, ("skills listed",))
+        if not skills:
+            skills = _section_content(resume, ("technical skills",))
+        skill_lines = [line.strip() for line in skills.splitlines() if line.strip().startswith("- ")]
+        if skill_lines:
+            requested_technologies = re.findall(
+                r"\b(?:react native|react|next\.js|typescript|javascript|tailwind css|html5|css3|expo|java|kotlin|node\.js|express\.js|postgresql|mongodb|firebase|flask|python|docker|aws|linux|jest|cypress|playwright|git|github|figma|postman)\b",
+                lowered,
+            )
+            if requested_technologies:
+                matching_lines = [
+                    line for line in skill_lines
+                    if any(term in line.lower() for term in requested_technologies)
+                ]
+                if matching_lines:
+                    return "Yes. " + _plain_markdown("\n".join(matching_lines))
+                return "That specific technology is not listed in Derrick's portfolio."
+            if re.search(r"\b(?:know|familiar with|experienced with|experience with)\b", lowered):
+                return "That specific technology is not listed in Derrick's portfolio."
+            return "Derrick's listed technical skills include:\n" + _plain_markdown("\n".join(skill_lines))
+
+    if any(term in lowered for term in ("education", "university", "study", "studies", "degree", "graduate", "graduation")):
+        education = _section_content(resume, ("education",))
+        if education:
+            return _plain_markdown(education)
+
+    if any(term in lowered for term in ("experience", "employer", "employment", "job", "career")):
+        experience = _section_content(resume, ("experience",))
+        if experience:
+            return _plain_markdown(experience)
+
+    if faq:
+        query_terms = set(re.findall(r"[a-z0-9]+", lowered)) - {
+            "what", "is", "are", "the", "a", "an", "how", "does", "do", "i", "to",
+            "and", "of", "for", "in", "with", "can", "you", "explain",
+        }
+        ranked_faq = []
+        for heading, content in _markdown_sections(faq):
+            heading_terms = set(re.findall(r"[a-z0-9]+", heading.lower()))
+            content_terms = set(re.findall(r"[a-z0-9]+", content.lower()))
+            score = len(query_terms & content_terms) + 3 * len(query_terms & heading_terms)
+            if score:
+                ranked_faq.append((score, heading, content))
+        if ranked_faq:
+            ranked_faq.sort(key=lambda item: item[0], reverse=True)
+            _, heading, content = ranked_faq[0]
+            return f"{heading.rstrip('?')}: {_plain_markdown(content)}"
+
+    if any(term in lowered for term in ("derrick", "him", "his", "about you", "who are")):
+        overview = _section_content(profile, ("overview",))
+        if overview:
+            return _plain_markdown(overview)
+
+    return (
+        "I couldn't find that detail in Derrick's portfolio. You can ask me about his skills, "
+        "education, projects, or contact information, or ask a general ICT question."
+    )
 
 
 class ChatRequest(BaseModel):

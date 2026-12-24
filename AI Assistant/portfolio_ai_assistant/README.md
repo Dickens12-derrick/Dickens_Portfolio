@@ -39,6 +39,10 @@ uvicorn app:app --reload --host 127.0.0.1 --port 8000
 
 Confirm the API is reachable at `http://127.0.0.1:8000/api/health`. The API exposes `POST /api/chat`. Contact inquiries submitted through the assistant are appended to `inquiries.jsonl`, which is ignored by Git.
 
+### How portfolio knowledge is used
+
+The assistant uses retrieval-augmented generation; it does not fine-tune or retrain the language model. On each request, the backend loads the Markdown files from `backend/data/` and `backend/knowledge/`, retrieves relevant context, and asks the configured provider to answer only the visitor's question. Supabase vector search is optional; the local Markdown files remain the fallback. Update those files to change the assistant's knowledge—no model retraining is needed. If both language-model providers are unavailable, the backend answers common portfolio questions directly from the Markdown and still responds naturally to greetings and thanks.
+
 The standalone frontend is served from the same API origin and uses that origin for API requests. If you host it separately, set the `assistant-api-url` meta tag in `frontend/index.html` to the backend's public base URL.
 
 ## Run the React portfolio
