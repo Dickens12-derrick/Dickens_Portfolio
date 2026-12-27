@@ -3,7 +3,11 @@ import './PortfolioChatWidget.css';
 
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
 const configuredApiUrl = import.meta.env.VITE_AI_API_URL?.trim();
-const API_BASE_URL = (configuredApiUrl || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : ''))
+const API_BASE_URL = (configuredApiUrl || (
+  import.meta.env.DEV
+    ? 'http://127.0.0.1:8000'
+    : 'https://dickens-portfolio.onrender.com'
+))
   .replace(/\/+$/, '');
 
 const STARTER_PROMPTS = [
