@@ -3,7 +3,7 @@
 Project summaries and technologies below are taken from the portfolio. They describe the listed purpose of each project and should not be expanded into unverified claims about users, deployment, scale, or production readiness.
 
 ## Personal Portfolio
-- **Purpose:** A one-page website presenting projects and ways to connect.
+- **Purpose:** A one-page website highlighting projects and experience and ways to connect.
 - **Technologies:** React, CSS, responsive design.
 - **Repository:** https://github.com/Dickens12-derrick/Dickens_Portfolio
 
@@ -45,5 +45,6 @@ Project summaries and technologies below are taken from the portfolio. They desc
 ## Portfolio AI Assistant
 - **Purpose:** A portfolio chat assistant that answers using portfolio information and can save contact inquiries.
 - **Technologies:** React, Vite, FastAPI, and Google Gemini.
-- **Listed flow:** The React widget sends messages to the FastAPI `/api/chat` endpoint. The backend keeps chat thread history in memory and writes contact inquiries to `inquiries.jsonl`.
+- **Listed flow:** The React widget sends messages to the FastAPI `/api/chat` endpoint and stores the conversation thread ID in browser local storage. The backend keeps chat thread history in memory and writes contact inquiries to `inquiries.jsonl`.
+- **Status:** A previous portfolio project listing marked this project as in progress.
 - **Repository context:** This is the current portfolio assistant project; its Supabase vector ingestion is configured separately in the backend.

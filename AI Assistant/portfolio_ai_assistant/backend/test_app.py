@@ -306,6 +306,10 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
         reply = clean_chat_reply("## [profile.md]\n# Contact\nEmail: ddickensomoding@gmail.com")
         self.assertEqual(reply, "Contact\nEmail: ddickensomoding@gmail.com")
 
+    def test_clean_chat_reply_strips_arbitrary_markdown_filename_tags(self):
+        reply = clean_chat_reply("## [data/private-notes.md]\n# Contact\nEmail: ddickensomoding@gmail.com")
+        self.assertEqual(reply, "Contact\nEmail: ddickensomoding@gmail.com")
+
 
 if __name__ == "__main__":
     unittest.main()
