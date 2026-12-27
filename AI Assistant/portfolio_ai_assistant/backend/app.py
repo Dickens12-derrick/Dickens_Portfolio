@@ -14,14 +14,12 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastembed import TextEmbedding
 from google import genai
 from google.genai import types
 # The OpenAI SDK is used only as an OpenAI-compatible client for OpenRouter.
 # No OPENAI_API_KEY is read or used anywhere in this API.
 from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
-from supabase import create_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,12 +51,9 @@ GEMINI_MODEL = _configured_value("GEMINI_MODEL", "gemini-2.5-flash")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_MODEL = "openrouter/free"
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
 OWNER_ROLE = os.getenv("OWNER_ROLE", "ICT Student and Aspiring Developer")
 
-CACHE_DIR = str(Path(__file__).parent / ".model_cache")
 DATA_DIR = Path(__file__).parent / "data"
 
 gemini_client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -67,16 +62,15 @@ openrouter_client = OpenAI(
     api_key=OPENROUTER_API_KEY,
     base_url=OPENROUTER_BASE_URL,
 ) if OPENROUTER_API_KEY else None
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY) if (SUPABASE_URL and SUPABASE_KEY) else None
-embed_model = None
+supabase = None
 gemini_permission_denied = False
 gemini_permission_lock = Lock()
 
 startup_summary = (
-    "[STARTUP] Provider order: OpenRouter -> Gemini -> local Markdown answers | "
+    "[STARTUP] Provider order: Gemini -> OpenRouter -> local Markdown answers | "
     f"Gemini configured={bool(gemini_client)} (key={GEMINI_KEY_SOURCE}, model={GEMINI_MODEL}) | "
     f"OpenRouter configured={bool(openrouter_client)} (model={OPENROUTER_MODEL}) | "
-    f"Supabase configured={bool(supabase)} | OpenAI disabled"
+    "Supabase vector search disabled | OpenAI disabled"
 )
 logger.info(startup_summary)
 print(startup_summary, flush=True)
@@ -107,6 +101,7 @@ INQUIRIES_LOG = Path(__file__).parent / "inquiries.jsonl"
 CHAT_SESSIONS: dict[str, list[dict]] = {}
 
 
+@functools.lru_cache(maxsize=1)
 def load_markdown_sections() -> list[tuple[str, str]]:
     sections = []
     if not DATA_DIR.exists():
@@ -117,6 +112,9 @@ def load_markdown_sections() -> list[tuple[str, str]]:
             continue
         sections.append((file_path.name, text))
     return sections
+
+
+load_markdown_sections()
 
 
 CONTEXT_STOPWORDS = {
@@ -188,37 +186,8 @@ def retrieve_local_context(query: str, max_chars: int = 12000) -> str:
 
 
 def retrieve_portfolio_context(query: str, match_threshold: float = 0.45, match_count: int = 5) -> str:
-    """Fetch vector matches when configured, always retaining local Markdown as fallback."""
-    local_context = retrieve_local_context(query)
-    if not supabase:
-        return local_context
-
-    try:
-        global embed_model
-        if embed_model is None:
-            embed_model = TextEmbedding(
-                model_name="BAAI/bge-small-en-v1.5",
-                cache_dir=CACHE_DIR,
-            )
-        query_embedding = next(embed_model.embed([query])).tolist()
-        res = supabase.rpc(
-            "match_portfolio_documents",
-            {
-                "query_embedding": query_embedding,
-                "match_threshold": match_threshold,
-                "match_count": match_count,
-            },
-        ).execute()
-        rows = res.data or []
-        if rows:
-            vector_context = "\n\n---\n\n".join(
-                f"[{row['source']}]\n{row['content']}" for row in rows
-            )
-            return f"{vector_context}\n\n---\n\nLOCAL PORTFOLIO DATASET:\n{local_context}"
-    except Exception as exc:
-        logger.warning("[PORTFOLIO CONTEXT] Vector retrieval unavailable: %s", exc)
-        print(f"[PORTFOLIO CONTEXT] Vector retrieval unavailable: {exc}", flush=True)
-    return local_context
+    """Use the small local Markdown dataset instead of vector search."""
+    return retrieve_local_context(query)
 
 
 def build_system_instructions(portfolio_context: str) -> str:
@@ -230,7 +199,7 @@ RULES:
 1. Ground factual claims about {OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
 2. Answer ONLY the visitor's specific question, briefly and directly, usually in one or two sentences. Include only the details requested: for example, give only the email when asked for an email, and provide contact options when asked generally how to contact {OWNER_NAME}. Never add unrelated facts or dump whole documents.
 3. NEVER dump raw Markdown file contents, `#` or `##` heading markers, filenames, source labels like [profile.md], or internal retrieval details into the reply. Use plain sentences or simple bullets instead of Markdown headings.
-4. The current local Markdown dataset is authoritative if it conflicts with older vector-search results. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge.
+4. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge. Do not answer unrelated general-knowledge topics such as sex education as though they were documented portfolio facts; explain that Derrick's portfolio does not cover them.
 5. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
 6. Respond briefly and naturally to greetings, thanks, and casual conversation without adding unrelated portfolio information. For a simple greeting like "Hi", give a brief greeting; invite the visitor to ask about {OWNER_NAME} or general ICT topics only when appropriate.
 
@@ -330,6 +299,7 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
             config=types.GenerateContentConfig(
                 system_instruction=system_instructions,
                 tools=[tracked_submit_contact_inquiry],
+                max_output_tokens=300,
             ),
         )
         response = chat.send_message(user_message)
@@ -373,6 +343,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 messages=messages,
                 tools=OPENROUTER_TOOLS,
                 tool_choice="auto",
+                max_tokens=300,
             )
         except Exception as exc:
             # Some free OpenRouter models do not support tool calling.
@@ -384,6 +355,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 completion = openrouter_client.chat.completions.create(
                     model=OPENROUTER_MODEL,
                     messages=messages,
+                    max_tokens=300,
                 )
             else:
                 raise
@@ -413,6 +385,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
             followup = openrouter_client.chat.completions.create(
                 model=OPENROUTER_MODEL,
                 messages=messages,
+                max_tokens=300,
             )
             return followup.choices[0].message.content or "Done!", action_taken
 
@@ -476,6 +449,11 @@ def _is_social_message(query: str) -> Optional[str]:
             "skills, studies, projects, and contact details, as well as general ICT topics."
         )
     return None
+
+
+def _is_sex_education_question(query: str) -> bool:
+    lowered = query.lower()
+    return "sex education" in lowered or "sex-ed" in lowered or "sex ed" in lowered
 
 
 def _section_content(text: str, heading_terms: tuple[str, ...]) -> str:
@@ -593,6 +571,14 @@ def generate_from_markdown(query: str) -> str:
     faq = sections.get("ict_faq_and_advice.md", "")
     lowered = query.lower()
 
+    if _is_sex_education_question(lowered):
+        return (
+            "There's no information about sex education in Derrick's portfolio. The available "
+            "details cover his student status at Nkumba University, project experience, and "
+            "interests such as web and mobile application development, responsive interfaces, "
+            "databases, and APIs, but not definitions of topics such as sex education."
+        )
+
     if any(term in lowered for term in ("collaborate", "collaboration", "internship", "hire", "job offer", "work together")):
         return (
             "I'd be happy to help pass your message along. Please share your name, email address, "
@@ -706,7 +692,7 @@ def health_check():
     return {
         "status": "ok",
         "configured": configured,
-        "provider_order": ["openrouter", "gemini"],
+        "provider_order": ["gemini", "openrouter"],
         "openai_enabled": False,
         "gemini_configured": bool(gemini_client),
         "gemini_permission_denied": gemini_permission_denied,
@@ -714,7 +700,7 @@ def health_check():
         "gemini_model": GEMINI_MODEL,
         "openrouter_configured": bool(openrouter_client),
         "openrouter_model": OPENROUTER_MODEL,
-        "supabase_configured": bool(supabase),
+        "supabase_configured": False,
         "markdown_configured": bool(markdown_files),
         "owner": OWNER_NAME,
     }
@@ -724,7 +710,7 @@ def health_check():
 def chat_endpoint(payload: ChatRequest):
     markdown_sections = load_markdown_sections()
     if not markdown_sections:
-        raise HTTPException(status_code=500, detail="No portfolio Markdown dataset was found in backend/data or backend/knowledge.")
+        raise HTTPException(status_code=500, detail="No portfolio Markdown dataset was found in backend/data.")
 
     thread_id = payload.thread_id or os.urandom(8).hex()
     if len(thread_id) > 128:
@@ -737,10 +723,13 @@ def chat_endpoint(payload: ChatRequest):
     action_taken = None
     errors = []
     providers = []
-    if openrouter_client:
-        providers.append(("OpenRouter", generate_with_openrouter))
-    if gemini_client and not gemini_permission_denied:
-        providers.append(("Gemini", generate_with_gemini))
+    if _is_sex_education_question(payload.message):
+        reply_text = clean_chat_reply(generate_from_markdown(payload.message))
+    else:
+        if gemini_client and not gemini_permission_denied:
+            providers.append(("Gemini", generate_with_gemini))
+        if openrouter_client:
+            providers.append(("OpenRouter", generate_with_openrouter))
 
     for provider_name, generate in providers:
         try:

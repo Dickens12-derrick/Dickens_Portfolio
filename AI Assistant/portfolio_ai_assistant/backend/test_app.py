@@ -12,9 +12,12 @@ from app import (
     chat_endpoint,
     clean_chat_reply,
     generate_from_markdown,
+    generate_with_gemini,
     generate_with_openrouter,
     health_check,
+    load_markdown_sections,
     retrieve_local_context,
+    retrieve_portfolio_context,
 )
 
 
@@ -109,6 +112,26 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
         self.assertIn("does not specify", reply)
 
+    def test_sex_education_question_is_grounded_in_portfolio_scope(self):
+        reply = generate_from_markdown("What is sex education?")
+
+        self.assertIn("no information about sex education in Derrick's portfolio", reply)
+        self.assertIn("Nkumba University", reply)
+        self.assertIn("databases, and APIs", reply)
+
+    def test_sex_education_question_uses_local_portfolio_scope(self):
+        with (
+            patch("app.gemini_client", object()),
+            patch("app.openrouter_client", object()),
+            patch("app.generate_with_gemini") as gemini,
+            patch("app.generate_with_openrouter") as openrouter,
+        ):
+            response = chat_endpoint(ChatRequest(message="What is sex education?"))
+
+        self.assertIn("no information about sex education in Derrick's portfolio", response.reply)
+        gemini.assert_not_called()
+        openrouter.assert_not_called()
+
     def test_fallback_answers_never_contain_raw_markdown_headings(self):
         for question in (
             "How can I contact Derrick?",
@@ -162,10 +185,21 @@ class ProviderConfigurationTests(unittest.TestCase):
     def test_health_reports_provider_priority_and_openai_disabled(self):
         with patch("app.supabase", None):
             data = health_check()
-        self.assertEqual(data["provider_order"], ["openrouter", "gemini"])
+        self.assertEqual(data["provider_order"], ["gemini", "openrouter"])
         self.assertFalse(data["openai_enabled"])
         self.assertEqual(data["openrouter_model"], "openrouter/free")
         self.assertEqual(app.OPENROUTER_BASE_URL, "https://openrouter.ai/api/v1")
+
+    def test_markdown_sections_are_cached(self):
+        first_load = load_markdown_sections()
+
+        self.assertIs(first_load, load_markdown_sections())
+
+    def test_portfolio_context_uses_local_markdown_without_vector_search(self):
+        with patch("app.retrieve_local_context", return_value="local context") as local_context:
+            self.assertEqual(retrieve_portfolio_context("portfolio question"), "local context")
+
+        local_context.assert_called_once_with("portfolio question")
 
     def test_relevant_markdown_is_passed_as_system_context(self):
         context = retrieve_local_context("How can I contact Derrick?")
@@ -197,10 +231,23 @@ class ProviderConfigurationTests(unittest.TestCase):
             "role": "system",
             "content": "Portfolio system context",
         })
+        self.assertEqual(request["max_tokens"], 300)
+
+    def test_gemini_request_limits_output_tokens(self):
+        client = MagicMock()
+        client.chats.create.return_value.send_message.return_value.text = "A concise answer."
+
+        with patch("app.gemini_client", client):
+            reply, action = generate_with_gemini("Portfolio system context", [], "Hello!")
+
+        self.assertEqual(reply, "A concise answer.")
+        self.assertIsNone(action)
+        config = client.chats.create.call_args.kwargs["config"]
+        self.assertEqual(config.max_output_tokens, 300)
 
 
 class ProviderPriorityAndLoggingTests(unittest.TestCase):
-    def test_openrouter_is_tried_before_gemini_and_logs_success(self):
+    def test_gemini_is_tried_before_openrouter_and_logs_success(self):
         gemini = MagicMock(return_value=("You can reach Derrick at ddickensomoding@gmail.com, +256 742 258 343, and on LinkedIn.", None))
         openrouter = MagicMock(return_value=("OpenRouter answered naturally.", None))
         stdout = io.StringIO()
@@ -214,14 +261,14 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
         ):
             response = chat_endpoint(ChatRequest(message="How can I contact Derrick?"))
 
-        openrouter.assert_called_once()
-        gemini.assert_not_called()
-        self.assertEqual(response.reply, "OpenRouter answered naturally.")
-        self.assertIn("Provider used: OpenRouter", stdout.getvalue())
+        gemini.assert_called_once()
+        openrouter.assert_not_called()
+        self.assertIn("ddickensomoding@gmail.com", response.reply)
+        self.assertIn("Provider used: Gemini", stdout.getvalue())
 
-    def test_openrouter_error_is_logged_before_gemini_fallback(self):
-        openrouter = MagicMock(side_effect=RuntimeError("OpenRouter failed: 402 payment required"))
-        gemini = MagicMock(return_value=("Gemini answered naturally.", None))
+    def test_gemini_error_is_logged_before_openrouter_fallback(self):
+        gemini = MagicMock(side_effect=RuntimeError("Gemini failed: 500 internal error"))
+        openrouter = MagicMock(return_value=("OpenRouter answered naturally.", None))
         stdout = io.StringIO()
         with (
             patch("app.gemini_client", object()),
@@ -233,13 +280,13 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
         ):
             response = chat_endpoint(ChatRequest(message="Hello!"))
 
-        openrouter.assert_called_once()
         gemini.assert_called_once()
-        self.assertEqual(response.reply, "Gemini answered naturally.")
+        openrouter.assert_called_once()
+        self.assertEqual(response.reply, "OpenRouter answered naturally.")
         logs = stdout.getvalue()
-        self.assertIn("[OpenRouter ERROR]", logs)
-        self.assertIn("402 payment required", logs)
-        self.assertIn("Provider used: Gemini", logs)
+        self.assertIn("[Gemini ERROR]", logs)
+        self.assertIn("500 internal error", logs)
+        self.assertIn("Provider used: OpenRouter", logs)
 
     def test_provider_errors_log_when_falling_back_to_local_markdown(self):
         stdout = io.StringIO()
@@ -247,8 +294,8 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
             patch("app.gemini_client", object()),
             patch("app.openrouter_client", object()),
             patch("app.supabase", None),
-            patch("app.generate_with_openrouter", side_effect=RuntimeError("OpenRouter failed: 402 payment required")),
             patch("app.generate_with_gemini", side_effect=RuntimeError("Gemini failed: 500 internal error")),
+            patch("app.generate_with_openrouter", side_effect=RuntimeError("OpenRouter failed: 402 payment required")),
             patch("app.gemini_permission_denied", False),
             redirect_stdout(stdout),
         ):
