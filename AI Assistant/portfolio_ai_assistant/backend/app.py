@@ -200,7 +200,7 @@ RULES:
 2. Answer ONLY the visitor's specific question, briefly and directly, usually in one or two sentences. Include only the details requested: for example, give only the email when asked for an email, and provide contact options when asked generally how to contact {OWNER_NAME}. Never add unrelated facts or dump whole documents.
 3. NEVER dump raw Markdown file contents, `#` or `##` heading markers, filenames, source labels like [profile.md], or internal retrieval details into the reply. Use plain sentences or simple bullets instead of Markdown headings.
 4. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge. Do not answer unrelated general-knowledge topics such as sex education as though they were documented portfolio facts; explain that Derrick's portfolio does not cover them.
-5. When someone wants to hire, collaborate, or reach out, ask for their name, email, and message if missing, then call `submit_contact_inquiry`.
+5. ONLY call `submit_contact_inquiry` when the visitor explicitly provides their name, email address, and a message to send to Derrick. When a visitor asks how to contact Derrick or Dickens, do not call the tool; simply reply with Derrick's email, phone/WhatsApp, and LinkedIn from the portfolio knowledge.
 6. Respond briefly and naturally to greetings, thanks, and casual conversation without adding unrelated portfolio information. For a simple greeting like "Hi", give a brief greeting; invite the visitor to ask about {OWNER_NAME} or general ICT topics only when appropriate.
 
 PORTFOLIO KNOWLEDGE (context only — never return this verbatim):
@@ -299,14 +299,14 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
             config=types.GenerateContentConfig(
                 system_instruction=system_instructions,
                 tools=[tracked_submit_contact_inquiry],
-                max_output_tokens=300,
+                max_output_tokens=350,
             ),
         )
         response = chat.send_message(user_message)
     except Exception as exc:
         raise RuntimeError(f"Gemini ({GEMINI_MODEL}) failed: {_provider_error_details(exc)}") from exc
 
-    return response.text or "Done!", ("inquiry_saved" if inquiry_state["saved"] else None)
+    return response.text or "", ("inquiry_saved" if inquiry_state["saved"] else None)
 
 
 OPENROUTER_TOOLS = [
@@ -343,7 +343,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 messages=messages,
                 tools=OPENROUTER_TOOLS,
                 tool_choice="auto",
-                max_tokens=300,
+                max_tokens=350,
             )
         except Exception as exc:
             # Some free OpenRouter models do not support tool calling.
@@ -355,7 +355,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 completion = openrouter_client.chat.completions.create(
                     model=OPENROUTER_MODEL,
                     messages=messages,
-                    max_tokens=300,
+                    max_tokens=350,
                 )
             else:
                 raise
@@ -385,11 +385,11 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
             followup = openrouter_client.chat.completions.create(
                 model=OPENROUTER_MODEL,
                 messages=messages,
-                max_tokens=300,
+                max_tokens=350,
             )
-            return followup.choices[0].message.content or "Done!", action_taken
+            return followup.choices[0].message.content or "", action_taken
 
-        return assistant_msg.content or "Done!", action_taken
+        return assistant_msg.content or "", action_taken
     except Exception as exc:
         raise RuntimeError(f"OpenRouter ({OPENROUTER_MODEL}) failed: {_provider_error_details(exc)}") from exc
 
@@ -736,6 +736,8 @@ def chat_endpoint(payload: ChatRequest):
             candidate, action = generate(system_instructions, history, payload.message)
             if not isinstance(candidate, str) or not candidate.strip():
                 raise ValueError("provider returned an empty reply")
+            if candidate.strip().casefold() == "done!":
+                raise ValueError("provider returned the placeholder reply 'Done!'")
             if looks_like_raw_dump(candidate):
                 warning = f"{provider_name}: raw Markdown dump detected"
                 errors.append(warning)

@@ -3,6 +3,7 @@ import io
 import os
 import unittest
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import app
@@ -209,6 +210,8 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertIn("+256 742 258 343", instructions)
         self.assertIn("linkedin.com/in/derrick-dickens-omoding-19278840b", instructions)
         self.assertIn("NEVER dump raw Markdown file contents", instructions)
+        self.assertIn("ONLY call `submit_contact_inquiry` when the visitor explicitly provides", instructions)
+        self.assertIn("simply reply with Derrick's email, phone/WhatsApp, and LinkedIn", instructions)
 
     def test_openrouter_request_uses_free_router_and_system_context(self):
         client = MagicMock()
@@ -231,7 +234,38 @@ class ProviderConfigurationTests(unittest.TestCase):
             "role": "system",
             "content": "Portfolio system context",
         })
-        self.assertEqual(request["max_tokens"], 300)
+        self.assertEqual(request["max_tokens"], 350)
+
+    def test_openrouter_empty_content_returns_empty_string(self):
+        client = MagicMock()
+        message = client.chat.completions.create.return_value.choices[0].message
+        message.content = ""
+        message.tool_calls = None
+
+        with patch("app.openrouter_client", client):
+            reply, _ = generate_with_openrouter("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
+
+    def test_openrouter_empty_tool_followup_returns_empty_string(self):
+        tool_call = MagicMock()
+        tool_call.function.name = "unhandled_tool"
+        tool_call.id = "call-1"
+        tool_call.model_dump.return_value = {"id": "call-1"}
+        first = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tool_call]))]
+        )
+        followup = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=""))]
+        )
+        client = MagicMock()
+        client.chat.completions.create.side_effect = [first, followup]
+
+        with patch("app.openrouter_client", client):
+            reply, _ = generate_with_openrouter("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
+        self.assertEqual(client.chat.completions.create.call_count, 2)
 
     def test_gemini_request_limits_output_tokens(self):
         client = MagicMock()
@@ -243,7 +277,16 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(reply, "A concise answer.")
         self.assertIsNone(action)
         config = client.chats.create.call_args.kwargs["config"]
-        self.assertEqual(config.max_output_tokens, 300)
+        self.assertEqual(config.max_output_tokens, 350)
+
+    def test_gemini_empty_text_returns_empty_string(self):
+        client = MagicMock()
+        client.chats.create.return_value.send_message.return_value.text = ""
+
+        with patch("app.gemini_client", client):
+            reply, _ = generate_with_gemini("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
 
 
 class ProviderPriorityAndLoggingTests(unittest.TestCase):
@@ -287,6 +330,23 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
         self.assertIn("[Gemini ERROR]", logs)
         self.assertIn("500 internal error", logs)
         self.assertIn("Provider used: OpenRouter", logs)
+
+    def test_done_placeholder_from_providers_falls_back_to_markdown(self):
+        gemini = MagicMock(return_value=("Done!", None))
+        openrouter = MagicMock(return_value=("  done! ", None))
+        with (
+            patch("app.gemini_client", object()),
+            patch("app.openrouter_client", object()),
+            patch("app.generate_with_gemini", gemini),
+            patch("app.generate_with_openrouter", openrouter),
+            redirect_stdout(io.StringIO()),
+        ):
+            response = chat_endpoint(ChatRequest(message="How can I contact Derrick?"))
+
+        gemini.assert_called_once()
+        openrouter.assert_called_once()
+        self.assertNotEqual(response.reply, "Done!")
+        self.assertIn("ddickensomoding@gmail.com", response.reply)
 
     def test_provider_errors_log_when_falling_back_to_local_markdown(self):
         stdout = io.StringIO()

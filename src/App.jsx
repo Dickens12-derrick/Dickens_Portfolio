@@ -194,6 +194,10 @@ export default function App() {
   const form = useRef();
 
   useEffect(() => {
+    fetch('https://dickens-portfolio.onrender.com/api/health').catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('theme', theme);
   }, [theme]);
