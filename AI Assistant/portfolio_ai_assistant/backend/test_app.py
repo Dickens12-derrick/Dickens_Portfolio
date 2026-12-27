@@ -113,25 +113,60 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
         self.assertIn("does not specify", reply)
 
-    def test_sex_education_question_is_grounded_in_portfolio_scope(self):
-        reply = generate_from_markdown("What is sex education?")
-
-        self.assertIn("no information about sex education in Derrick's portfolio", reply)
-        self.assertIn("Nkumba University", reply)
-        self.assertIn("databases, and APIs", reply)
-
-    def test_sex_education_question_uses_local_portfolio_scope(self):
-        with (
-            patch("app.gemini_client", object()),
-            patch("app.openrouter_client", object()),
-            patch("app.generate_with_gemini") as gemini,
-            patch("app.generate_with_openrouter") as openrouter,
+    def test_explicit_questions_are_politely_refused_offline(self):
+        for question in (
+            "What is sex education?",
+            "Explain sex-ed to me",
+            "Tell me about sexual topics",
+            "Write an erotic story",
+            "Share some NSFW content",
+            "Explain pornography",
+            "Show me nude photos",
+            "I want adult content",
+            "Give explicit details",
         ):
-            response = chat_endpoint(ChatRequest(message="What is sex education?"))
+            with self.subTest(question=question):
+                reply = generate_from_markdown(question)
+                self.assertEqual(reply, app.EXPLICIT_CONTENT_REFUSAL)
+                self.assertIn("I can't assist with sexual or explicit topics", reply)
+                self.assertNotIn("Derrick's portfolio", reply)
 
-        self.assertIn("no information about sex education in Derrick's portfolio", response.reply)
-        gemini.assert_not_called()
-        openrouter.assert_not_called()
+    def test_explicit_questions_bypass_providers_and_are_refused(self):
+        for question in ("What is sex education?", "Write an erotic story", "Give me NSFW jokes"):
+            with self.subTest(question=question):
+                with (
+                    patch("app.gemini_client", object()),
+                    patch("app.openrouter_client", object()),
+                    patch("app.generate_with_gemini") as gemini,
+                    patch("app.generate_with_openrouter") as openrouter,
+                ):
+                    response = chat_endpoint(ChatRequest(message=question))
+
+                self.assertEqual(response.reply, app.EXPLICIT_CONTENT_REFUSAL)
+                gemini.assert_not_called()
+                openrouter.assert_not_called()
+
+    def test_offline_study_questions_recommend_reputable_resources(self):
+        cases = (
+            ("Explain how HTTP requests work in IT", ("MDN Web Docs", "freeCodeCamp", "W3Schools")),
+            ("Explain photosynthesis for my science studies", ("Khan Academy", "OpenStax", "Nature Education")),
+            ("Where can I learn about crop rotation in agriculture?", ("FAO", "CGIAR", "AgNIC")),
+            ("What are reputable resources for nutrition and health?", ("WHO", "PubMed", "Mayo Clinic")),
+            ("Where can I learn accounting for business?", ("OpenStax", "Investopedia")),
+        )
+        for question, expected_resources in cases:
+            with self.subTest(question=question):
+                reply = generate_from_markdown(question)
+                for resource in expected_resources:
+                    self.assertIn(resource, reply)
+                self.assertNotIn("I can't assist with sexual or explicit topics", reply)
+                self.assertNotIn("couldn't find that detail", reply)
+
+    def test_offline_health_study_answer_includes_professional_disclaimer(self):
+        reply = generate_from_markdown("Where can I learn about diabetes and health?")
+
+        self.assertIn("WHO", reply)
+        self.assertIn("qualified healthcare professional", reply)
 
     def test_fallback_answers_never_contain_raw_markdown_headings(self):
         for question in (
@@ -234,7 +269,55 @@ class ProviderConfigurationTests(unittest.TestCase):
             "role": "system",
             "content": "Portfolio system context",
         })
-        self.assertEqual(request["max_tokens"], 350)
+        self.assertEqual(request["max_tokens"], 600)
+
+    def test_openrouter_tool_retry_and_followup_allow_600_tokens(self):
+        error = RuntimeError("tools not supported")
+        error.status_code = 400
+        client = MagicMock()
+        message = client.chat.completions.create.return_value.choices[0].message
+        message.content = "A complete answer with study resources."
+        message.tool_calls = None
+        client.chat.completions.create.side_effect = [error, SimpleNamespace(choices=[SimpleNamespace(message=message)])]
+
+        with patch("app.openrouter_client", client):
+            reply, _ = generate_with_openrouter("Instructions", [], "Explain APIs")
+
+        self.assertEqual(reply, "A complete answer with study resources.")
+        self.assertEqual(client.chat.completions.create.call_count, 2)
+        for call in client.chat.completions.create.call_args_list:
+            self.assertEqual(call.kwargs["max_tokens"], 600)
+
+    def test_openrouter_done_placeholder_returns_empty_string(self):
+        client = MagicMock()
+        message = client.chat.completions.create.return_value.choices[0].message
+        message.content = "Done!"
+        message.tool_calls = None
+
+        with patch("app.openrouter_client", client):
+            reply, _ = generate_with_openrouter("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
+
+    def test_openrouter_done_placeholder_on_tool_followup_returns_empty_string(self):
+        tool_call = MagicMock()
+        tool_call.function.name = "unhandled_tool"
+        tool_call.id = "call-1"
+        tool_call.model_dump.return_value = {"id": "call-1"}
+        first = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tool_call]))]
+        )
+        followup = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Done!"))]
+        )
+        client = MagicMock()
+        client.chat.completions.create.side_effect = [first, followup]
+
+        with patch("app.openrouter_client", client):
+            reply, _ = generate_with_openrouter("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["max_tokens"], 600)
 
     def test_openrouter_empty_content_returns_empty_string(self):
         client = MagicMock()
@@ -277,7 +360,26 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(reply, "A concise answer.")
         self.assertIsNone(action)
         config = client.chats.create.call_args.kwargs["config"]
-        self.assertEqual(config.max_output_tokens, 350)
+        self.assertEqual(config.max_output_tokens, 600)
+        self.assertTrue(config.safety_settings)
+        safety = config.safety_settings[0]
+        self.assertEqual(
+            safety.category,
+            app.types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+        )
+        self.assertEqual(
+            safety.threshold,
+            app.types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+        )
+
+    def test_gemini_done_placeholder_returns_empty_string(self):
+        client = MagicMock()
+        client.chats.create.return_value.send_message.return_value.text = "Done!"
+
+        with patch("app.gemini_client", client):
+            reply, _ = generate_with_gemini("Instructions", [], "Hello!")
+
+        self.assertEqual(reply, "")
 
     def test_gemini_empty_text_returns_empty_string(self):
         client = MagicMock()
@@ -416,6 +518,95 @@ class ProviderPriorityAndLoggingTests(unittest.TestCase):
     def test_clean_chat_reply_strips_arbitrary_markdown_filename_tags(self):
         reply = clean_chat_reply("## [data/private-notes.md]\n# Contact\nEmail: ddickensomoding@gmail.com")
         self.assertEqual(reply, "Contact\nEmail: ddickensomoding@gmail.com")
+
+
+class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
+    def test_system_instructions_cover_grounding_tutoring_referrals_safety_and_health(self):
+        instructions = build_system_instructions("PORTFOLIO KNOWLEDGE placeholder")
+
+        self.assertIn(
+            f"Ground factual claims about {app.OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE",
+            instructions,
+        )
+        self.assertIn("applies ONLY to factual claims about", instructions)
+        self.assertIn("Never invent jobs, skills, projects, metrics, or contact details", instructions)
+        self.assertIn("MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE", instructions)
+        for field in ("Information Technology (IT)", "Computer Science", "Natural Sciences", "Agriculture", "Health Sciences", "Business"):
+            self.assertIn(field, instructions)
+        self.assertIn("study or academic question", instructions)
+        self.assertIn("2-3 reputable", instructions)
+        for resource in ("MDN Web Docs", "freeCodeCamp", "W3Schools", "Khan Academy", "OpenStax", "Nature Education", "FAO", "CGIAR", "AgNIC", "WHO", "PubMed", "Mayo Clinic", "CDC"):
+            self.assertIn(resource, instructions)
+        self.assertIn("never invent fake URLs", instructions)
+        self.assertIn("consult a qualified healthcare professional", instructions)
+        self.assertIn("STRICT CONTENT SAFETY", instructions)
+        self.assertIn("sexual, sexually explicit, NSFW, erotic, or adult-oriented", instructions)
+        self.assertIn(app.EXPLICIT_CONTENT_REFUSAL, instructions)
+        self.assertNotIn("Do not answer unrelated general-knowledge topics", instructions)
+
+    def test_educational_questions_across_fields_get_explanations_and_referrals(self):
+        cases = (
+            (
+                "Explain how REST APIs work for my IT studies",
+                "REST APIs use standard HTTP methods to exchange resources between client and server. "
+                "For deeper reading, see MDN Web Docs, freeCodeCamp, and W3Schools.",
+            ),
+            (
+                "Explain photosynthesis for my science class",
+                "Photosynthesis converts light energy into chemical energy in plants. "
+                "For deeper reading, see Khan Academy, OpenStax, and Nature Education.",
+            ),
+            (
+                "What is crop rotation in agriculture?",
+                "Crop rotation grows different crops in sequence to protect soil fertility. "
+                "For deeper reading, see FAO, CGIAR, and AgNIC.",
+            ),
+            (
+                "What is hypertension? Where can I learn more?",
+                "Hypertension is persistently high blood pressure. For deeper reading, see WHO, "
+                "PubMed, and Mayo Clinic. Consult a qualified healthcare professional for personal "
+                "medical advice or diagnosis.",
+            ),
+            (
+                "Explain supply and demand in business",
+                "Supply and demand describe how prices respond to availability and buyer interest. "
+                "For deeper reading, see OpenStax and Investopedia.",
+            ),
+        )
+        for question, answer in cases:
+            with self.subTest(question=question):
+                self.assertFalse(app._is_explicit_content_query(question))
+                gemini = MagicMock(return_value=(answer, None))
+                with (
+                    patch("app.gemini_client", object()),
+                    patch("app.openrouter_client", None),
+                    patch("app.generate_with_gemini", gemini),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    response = chat_endpoint(ChatRequest(message=question))
+
+                gemini.assert_called_once()
+                instructions = gemini.call_args.args[0]
+                self.assertIn("MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE", instructions)
+                self.assertEqual(response.reply, answer)
+                self.assertNotEqual(response.reply, "Done!")
+
+    def test_openrouter_study_fallback_returns_explanation_and_referrals(self):
+        answer = (
+            "Photosynthesis converts sunlight into energy stored in glucose. "
+            "For deeper reading, see Khan Academy, OpenStax, and Nature Education."
+        )
+        openrouter = MagicMock(return_value=(answer, None))
+        with (
+            patch("app.gemini_client", None),
+            patch("app.openrouter_client", object()),
+            patch("app.generate_with_openrouter", openrouter),
+            redirect_stdout(io.StringIO()),
+        ):
+            response = chat_endpoint(ChatRequest(message="Explain photosynthesis and recommend resources"))
+
+        openrouter.assert_called_once()
+        self.assertEqual(response.reply, answer)
 
 
 if __name__ == "__main__":

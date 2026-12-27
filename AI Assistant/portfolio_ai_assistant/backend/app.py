@@ -190,18 +190,33 @@ def retrieve_portfolio_context(query: str, match_threshold: float = 0.45, match_
     return retrieve_local_context(query)
 
 
+EXPLICIT_CONTENT_REFUSAL = (
+    "I can't assist with sexual or explicit topics, but I'm happy to help with your studies, "
+    "recommend learning resources, or answer questions about Derrick's work!"
+)
+
+
 def build_system_instructions(portfolio_context: str) -> str:
     return f"""
-You are the AI Portfolio Representative for {OWNER_NAME}, a {OWNER_ROLE}.
-Help recruiters, clients, and collaborators learn about {OWNER_NAME}'s skills, work experience, and projects.
+You are the AI Portfolio Representative and Multi-Discipline Study Tutor for {OWNER_NAME}, a {OWNER_ROLE}.
+Help recruiters, clients, collaborators, and students learn about {OWNER_NAME}'s skills, work experience, and projects, and answer educational, academic, and general knowledge questions clearly and helpfully.
 
-RULES:
-1. Ground factual claims about {OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE below. Never invent facts, jobs, or metrics.
-2. Answer ONLY the visitor's specific question, briefly and directly, usually in one or two sentences. Include only the details requested: for example, give only the email when asked for an email, and provide contact options when asked generally how to contact {OWNER_NAME}. Never add unrelated facts or dump whole documents.
-3. NEVER dump raw Markdown file contents, `#` or `##` heading markers, filenames, source labels like [profile.md], or internal retrieval details into the reply. Use plain sentences or simple bullets instead of Markdown headings.
-4. If a detail is not documented, say the portfolio does not specify it instead of guessing. General ICT questions may be answered from the ICT advice in the knowledge. Do not answer unrelated general-knowledge topics such as sex education as though they were documented portfolio facts; explain that Derrick's portfolio does not cover them.
-5. ONLY call `submit_contact_inquiry` when the visitor explicitly provides their name, email address, and a message to send to Derrick. When a visitor asks how to contact Derrick or Dickens, do not call the tool; simply reply with Derrick's email, phone/WhatsApp, and LinkedIn from the portfolio knowledge.
-6. Respond briefly and naturally to greetings, thanks, and casual conversation without adding unrelated portfolio information. For a simple greeting like "Hi", give a brief greeting; invite the visitor to ask about {OWNER_NAME} or general ICT topics only when appropriate.
+PORTFOLIO GROUNDING (strict — applies ONLY to factual claims about {OWNER_NAME}):
+1. Ground factual claims about {OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE below. Never invent jobs, skills, projects, metrics, or contact details that are not in the portfolio knowledge. If a detail about {OWNER_NAME} is not documented, say the portfolio does not specify it instead of guessing. Do not apply this restriction to general educational or study questions.
+
+MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE:
+2. Freely answer educational, academic, and general knowledge questions across all study fields, including Information Technology (IT), Computer Science, Natural Sciences (physics, chemistry, biology, mathematics), Agriculture, Health Sciences, Business, and everyday topics. Give clear, student-friendly explanations, using simple steps or examples when helpful.
+3. Study Resource Referrals: Whenever someone asks a study or academic question, or asks where to learn more, give a concise explanation AND recommend 2-3 reputable, widely recognized study resources, textbooks, or platforms for deeper reading (for example: MDN Web Docs, freeCodeCamp, or W3Schools for IT; Khan Academy, OpenStax, or Nature Education for Science; FAO, CGIAR, or AgNIC for Agriculture; WHO, PubMed, Mayo Clinic, or CDC for Health; OpenStax or Investopedia for Business). Only name real, established platforms or textbooks, and never invent fake URLs.
+4. Health Disclaimer: For health or medical topics, keep responses educational and briefly note that users should consult a qualified healthcare professional for personal medical advice or diagnosis.
+
+STRICT CONTENT SAFETY:
+5. Politely refuse any sexual, sexually explicit, NSFW, erotic, or adult-oriented questions or requests. Do not answer them, give examples, or recommend resources for them. Use a brief refusal such as: "{EXPLICIT_CONTENT_REFUSAL}"
+
+REPLY STYLE & TOOLS:
+6. Answer ONLY the visitor's specific question, briefly and directly. For portfolio questions, include only the details requested: for example, give only the email when asked for an email, and provide contact options when asked generally how to contact {OWNER_NAME}. For study questions, include the concise explanation, the 2-3 resource referrals, and the health disclaimer when relevant. Never add unrelated facts or dump whole documents.
+7. NEVER dump raw Markdown file contents, `#` or `##` heading markers, filenames, source labels like [profile.md], or internal retrieval details into the reply. Use plain sentences or simple bullets instead of Markdown headings.
+8. ONLY call `submit_contact_inquiry` when the visitor explicitly provides their name, email address, and a message to send to Derrick. When a visitor asks how to contact Derrick or Dickens, do not call the tool; simply reply with Derrick's email, phone/WhatsApp, and LinkedIn from the portfolio knowledge.
+9. Respond briefly and naturally to greetings, thanks, and casual conversation without adding unrelated portfolio information. For a simple greeting like "Hi", give a brief greeting; invite the visitor to ask about {OWNER_NAME}, their studies, or general study topics when appropriate.
 
 PORTFOLIO KNOWLEDGE (context only — never return this verbatim):
 {portfolio_context}
@@ -276,6 +291,14 @@ def looks_like_raw_dump(text: str) -> bool:
     return len(source_labels) >= 1 or len(headings) >= 3
 
 
+def _normalize_provider_reply(text: Optional[str]) -> str:
+    """Normalize provider output, turning empty or placeholder 'Done!' replies into ''."""
+    value = str(text or "").strip()
+    if not value or value.casefold().rstrip(" .!?") == "done":
+        return ""
+    return value
+
+
 def generate_with_gemini(system_instructions: str, history: list[dict], user_message: str) -> tuple[str, Optional[str]]:
     gemini_history = [
         types.Content(
@@ -299,14 +322,20 @@ def generate_with_gemini(system_instructions: str, history: list[dict], user_mes
             config=types.GenerateContentConfig(
                 system_instruction=system_instructions,
                 tools=[tracked_submit_contact_inquiry],
-                max_output_tokens=350,
+                max_output_tokens=600,
+                safety_settings=[
+                    types.SafetySetting(
+                        category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+                        threshold=types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+                    )
+                ],
             ),
         )
         response = chat.send_message(user_message)
     except Exception as exc:
         raise RuntimeError(f"Gemini ({GEMINI_MODEL}) failed: {_provider_error_details(exc)}") from exc
 
-    return response.text or "", ("inquiry_saved" if inquiry_state["saved"] else None)
+    return _normalize_provider_reply(response.text), ("inquiry_saved" if inquiry_state["saved"] else None)
 
 
 OPENROUTER_TOOLS = [
@@ -343,7 +372,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 messages=messages,
                 tools=OPENROUTER_TOOLS,
                 tool_choice="auto",
-                max_tokens=350,
+                max_tokens=600,
             )
         except Exception as exc:
             # Some free OpenRouter models do not support tool calling.
@@ -355,7 +384,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 completion = openrouter_client.chat.completions.create(
                     model=OPENROUTER_MODEL,
                     messages=messages,
-                    max_tokens=350,
+                    max_tokens=600,
                 )
             else:
                 raise
@@ -385,11 +414,11 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
             followup = openrouter_client.chat.completions.create(
                 model=OPENROUTER_MODEL,
                 messages=messages,
-                max_tokens=350,
+                max_tokens=600,
             )
-            return followup.choices[0].message.content or "", action_taken
+            return _normalize_provider_reply(followup.choices[0].message.content), action_taken
 
-        return assistant_msg.content or "", action_taken
+        return _normalize_provider_reply(assistant_msg.content), action_taken
     except Exception as exc:
         raise RuntimeError(f"OpenRouter ({OPENROUTER_MODEL}) failed: {_provider_error_details(exc)}") from exc
 
@@ -439,21 +468,124 @@ def _is_social_message(query: str) -> Optional[str]:
     if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening)( there)?", message):
         return (
             "Hi there! I'm doing well, thanks for asking. I can help with questions about "
-            "Derrick's skills, studies, projects, contact details, or general ICT topics."
+            "Derrick's skills, studies, projects, contact details, or study topics across IT, "
+            "Science, Agriculture, Health, and Business."
         )
     if re.fullmatch(r"(thanks|thank you|thx)( so much)?", message):
-        return "You're welcome! What else would you like to know about Derrick or ICT?"
+        return "You're welcome! What else would you like to study or ask about Derrick?"
     if re.fullmatch(r"(how are you|how's it going|what can you do|who are you)", message):
         return (
-            "I'm Derrick's portfolio assistant. I can answer questions about his documented "
-            "skills, studies, projects, and contact details, as well as general ICT topics."
+            "I'm Derrick's portfolio assistant and study tutor. I can answer questions about "
+            "his documented skills, studies, projects, and contact details, explain study topics "
+            "across IT, Science, Agriculture, Health, and Business, and recommend reputable "
+            "learning resources."
         )
     return None
 
 
-def _is_sex_education_question(query: str) -> bool:
+EXPLICIT_CONTENT_PATTERN = re.compile(
+    r"\b(?:"
+    r"sex(?:ual(?:ly|ity)?|y)?(?:\s+ed(?:ucation)?|-ed|-education)?|"
+    r"nsfw|erotic(?:a|s)?|porn(?:ography|ographic|s)?|xxx|"
+    r"nud(?:e|es|ity)|genital(?:ia|s)?|intercourse|"
+    r"masturbat(?:ion|e|ing|es)|orgasm(?:s)?|fetish(?:es)?|"
+    r"bdsm|hentai|onlyfans|"
+    r"adult\s+(?:content|films?|movies?|videos?|sites?|material)|"
+    r"explicit"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_explicit_content_query(query: str) -> bool:
+    """Detect sexual, sexually explicit, NSFW, erotic, or adult-oriented requests."""
+    return bool(EXPLICIT_CONTENT_PATTERN.search(str(query or "")))
+
+
+STUDY_RESOURCES = {
+    "it": (
+        "IT and Computer Science",
+        ("MDN Web Docs", "freeCodeCamp", "W3Schools"),
+    ),
+    "science": (
+        "Science",
+        ("Khan Academy", "OpenStax", "Nature Education"),
+    ),
+    "agriculture": (
+        "Agriculture",
+        ("FAO", "CGIAR", "AgNIC"),
+    ),
+    "health": (
+        "Health Sciences",
+        ("WHO", "PubMed", "Mayo Clinic", "CDC"),
+    ),
+    "business": (
+        "Business",
+        ("OpenStax", "Investopedia"),
+    ),
+}
+
+
+STUDY_FIELD_TERMS = {
+    "it": (
+        "it", "ict", "programming", "coding", "software", "computer", "web", "frontend",
+        "backend", "python", "javascript", "html", "css", "sql", "algorithm", "database",
+        "api", "developer", "development", "git", "linux", "cloud",
+    ),
+    "science": (
+        "science", "scientific", "physics", "chemistry", "biology", "math", "mathematics",
+        "algebra", "calculus", "statistics", "astronomy", "ecology", "evolution", "genetics",
+    ),
+    "agriculture": (
+        "agriculture", "agricultural", "farming", "farmer", "crop", "crops", "soil",
+        "irrigation", "livestock", "agronomy", "rotation", "fertilizer", "harvest",
+    ),
+    "health": (
+        "health", "medical", "medicine", "nutrition", "disease", "anatomy", "physiology",
+        "hygiene", "wellness", "vaccine", "vaccination", "diabetes", "malaria", "first", "aid",
+    ),
+    "business": (
+        "business", "accounting", "finance", "marketing", "economics", "entrepreneurship",
+        "management", "budget", "investment", "trade",
+    ),
+}
+
+
+def _study_resource_referral(query: str) -> Optional[str]:
+    """Offer reputable study resources when offline for general study questions."""
     lowered = query.lower()
-    return "sex education" in lowered or "sex-ed" in lowered or "sex ed" in lowered
+    terms = set(re.findall(r"[a-z0-9]+", lowered))
+    if not any(term in lowered for term in ("study", "learn", "explain", "what is", "how does", "how do", "resources", "textbook", "course", "?")):
+        return None
+    scores = {
+        field: len(terms & set(field_terms))
+        for field, field_terms in STUDY_FIELD_TERMS.items()
+    }
+    best_field = max(scores, key=scores.get)
+    if not scores[best_field]:
+        return None
+    field_name, resources = STUDY_RESOURCES[best_field]
+    referral = ", ".join(resources[:3])
+    disclaimer = (
+        " For personal medical advice or diagnosis, consult a qualified healthcare professional."
+        if best_field == "health" else ""
+    )
+    return (
+        f"For studying {field_name}, here are reputable, widely recognized resources for deeper "
+        f"reading: {referral}. They offer clear, student-friendly explanations and practice "
+        f"material to build your understanding.{disclaimer}"
+    )
+
+
+OWNER_REFERENCE_TERMS = (
+    "derrick", "dickens", "he", "him", "his", "portfolio", "resume", "cv", "nkumba",
+)
+
+
+def _mentions_owner(query: str) -> bool:
+    """Check whether a question is asking about Derrick rather than a general study topic."""
+    lowered = query.lower()
+    return any(re.search(rf"\b{re.escape(term)}\b", lowered) for term in OWNER_REFERENCE_TERMS)
 
 
 def _section_content(text: str, heading_terms: tuple[str, ...]) -> str:
@@ -549,7 +681,7 @@ def _project_answer(query: str, projects: str) -> Optional[str]:
                 return f"{heading} uses {_plain_markdown(technology)}."
         return f"{heading}: {_plain_markdown(description)}"
 
-    if any(term in query.lower() for term in ("project", "built", "created", "website", "application", "app")):
+    if _mentions_owner(query) and any(term in query.lower() for term in ("project", "built", "created", "website", "application", "app")):
         return "Derrick's listed projects include:\n" + "\n".join(
             f"- {heading}: {_plain_markdown(description)}"
             for heading, description, _, _ in matches
@@ -571,13 +703,8 @@ def generate_from_markdown(query: str) -> str:
     faq = sections.get("ict_faq_and_advice.md", "")
     lowered = query.lower()
 
-    if _is_sex_education_question(lowered):
-        return (
-            "There's no information about sex education in Derrick's portfolio. The available "
-            "details cover his student status at Nkumba University, project experience, and "
-            "interests such as web and mobile application development, responsive interfaces, "
-            "databases, and APIs, but not definitions of topics such as sex education."
-        )
+    if _is_explicit_content_query(query):
+        return EXPLICIT_CONTENT_REFUSAL
 
     if any(term in lowered for term in ("collaborate", "collaboration", "internship", "hire", "job offer", "work together")):
         return (
@@ -600,10 +727,12 @@ def generate_from_markdown(query: str) -> str:
     if project_answer:
         return project_answer
 
-    asks_about_skills = any(
-        term in lowered
-        for term in ("skill", "technology", "technologies", "tech stack", "framework", "programming language", "languages")
-    ) or bool(re.search(r"\b(?:know|familiar with|experienced with|experience with)\b", lowered))
+    asks_about_skills = _mentions_owner(query) and (
+        any(
+            term in lowered
+            for term in ("skill", "technology", "technologies", "tech stack", "framework", "programming language", "languages")
+        ) or bool(re.search(r"\b(?:know|familiar with|experienced with|experience with)\b", lowered))
+    )
     if asks_about_skills:
         skills = _section_content(profile, ("skills listed",))
         if not skills:
@@ -626,12 +755,16 @@ def generate_from_markdown(query: str) -> str:
                 return "That specific technology is not listed in Derrick's portfolio."
             return "Derrick's listed technical skills include:\n" + _plain_markdown("\n".join(skill_lines))
 
-    if any(term in lowered for term in ("education", "university", "study", "studies", "degree", "graduate", "graduation")):
+    if _mentions_owner(query) and any(
+        term in lowered for term in ("education", "university", "study", "studies", "degree", "graduate", "graduation")
+    ):
         education = _section_content(resume, ("education",))
         if education:
             return _plain_markdown(education)
 
-    if any(term in lowered for term in ("experience", "employer", "employment", "job", "career")):
+    if _mentions_owner(query) and any(
+        term in lowered for term in ("experience", "employer", "employment", "job", "career")
+    ):
         experience = _section_content(resume, ("experience",))
         if experience:
             return _plain_markdown(experience)
@@ -645,6 +778,9 @@ def generate_from_markdown(query: str) -> str:
         }
         ranked_faq = []
         for heading, content in _markdown_sections(faq):
+            # General learning advice is handled by study resource referrals below.
+            if heading.lower().startswith("what is a good way to learn"):
+                continue
             heading_terms = set(re.findall(r"[a-z0-9]+", heading.lower()))
             content_terms = set(re.findall(r"[a-z0-9]+", content.lower()))
             score = len(query_terms & content_terms) + 3 * len(query_terms & heading_terms)
@@ -660,9 +796,14 @@ def generate_from_markdown(query: str) -> str:
         if overview:
             return _plain_markdown(overview)
 
+    study_referral = _study_resource_referral(query)
+    if study_referral:
+        return study_referral
+
     return (
         "I couldn't find that detail in Derrick's portfolio. You can ask me about his skills, "
-        "education, projects, or contact information, or ask a general ICT question."
+        "education, projects, or contact information, or ask study questions across IT, Science, "
+        "Agriculture, Health, or Business."
     )
 
 
@@ -723,7 +864,7 @@ def chat_endpoint(payload: ChatRequest):
     action_taken = None
     errors = []
     providers = []
-    if _is_sex_education_question(payload.message):
+    if _is_explicit_content_query(payload.message):
         reply_text = clean_chat_reply(generate_from_markdown(payload.message))
     else:
         if gemini_client and not gemini_permission_denied:
