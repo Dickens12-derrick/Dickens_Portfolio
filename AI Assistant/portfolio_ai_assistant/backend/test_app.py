@@ -97,6 +97,14 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
         self.assertIn("An API is a defined way for software components to communicate.", reply)
         self.assertNotIn("[ict_faq_and_advice.md]", reply)
 
+    def test_project_planning_question_returns_a_practical_workflow(self):
+        reply = generate_from_markdown("Help me plan a software project.")
+
+        self.assertIn("target users", reply)
+        self.assertIn("functional and non-functional requirements", reply)
+        self.assertIn("testing", reply)
+        self.assertIn("Exact costs and timelines", reply)
+
     def test_chat_endpoint_uses_direct_fallback_when_providers_are_unavailable(self):
         with (
             patch("app.openrouter_client", None),
@@ -182,6 +190,21 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
 
 class ProviderConfigurationTests(unittest.TestCase):
+    def test_cors_allows_this_projects_vercel_deployments(self):
+        middleware = next(
+            item for item in app.app.user_middleware
+            if item.cls is app.CORSMiddleware
+        )
+
+        self.assertRegex(
+            "https://dickens-portfolio-git-main-dickens12-derrick.vercel.app",
+            middleware.kwargs["allow_origin_regex"],
+        )
+        self.assertNotRegex(
+            "https://unrelated-project.vercel.app",
+            middleware.kwargs["allow_origin_regex"],
+        )
+
     def test_gemini_key_2_is_used_when_primary_key_is_missing(self):
         env = {
             "GEMINI_API_KEY": "",
@@ -244,9 +267,9 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertIn("ddickensomoding@gmail.com", instructions)
         self.assertIn("+256 742 258 343", instructions)
         self.assertIn("linkedin.com/in/derrick-dickens-omoding-19278840b", instructions)
-        self.assertIn("NEVER dump raw Markdown file contents", instructions)
+        self.assertIn("Never dump raw Markdown content", instructions)
         self.assertIn("ONLY call `submit_contact_inquiry` when the visitor explicitly provides", instructions)
-        self.assertIn("simply reply with Derrick's email, phone/WhatsApp, and LinkedIn", instructions)
+        self.assertIn("Reply with the documented email, phone/WhatsApp and LinkedIn instead", instructions)
 
     def test_openrouter_request_uses_free_router_and_system_context(self):
         client = MagicMock()

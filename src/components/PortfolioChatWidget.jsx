@@ -3,23 +3,33 @@ import './PortfolioChatWidget.css';
 
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
 const configuredApiUrl = import.meta.env.VITE_AI_API_URL?.trim();
-const API_BASE_URL = (configuredApiUrl || (
-  import.meta.env.DEV
-    ? 'http://127.0.0.1:8000'
-    : 'https://dickens-portfolio.onrender.com'
-))
+const DEFAULT_API_URL = import.meta.env.DEV
+  ? 'http://127.0.0.1:8000'
+  : 'https://dickens-portfolio.onrender.com';
+const configuredApiIsLocal = (() => {
+  if (!configuredApiUrl) return false;
+  try {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(configuredApiUrl).hostname);
+  } catch {
+    return false;
+  }
+})();
+const API_BASE_URL = (configuredApiUrl && !(import.meta.env.PROD && configuredApiIsLocal)
+  ? configuredApiUrl
+  : DEFAULT_API_URL)
   .replace(/\/+$/, '');
 
 const STARTER_PROMPTS = [
   'What technologies does Derrick work with?',
   "Tell me about Derrick's projects.",
-  'How can I contact Derrick?'
+  'How can I contact Derrick?',
+  'Help me plan a software project.'
 ];
 
 const welcomeMessage = {
   id: 'welcome',
   role: 'assistant',
-  text: "Hi! I'm Derrick's portfolio assistant. Ask me about his studies, skills, projects, or how to get in touch."
+  text: "Hello! Welcome to Derrick's Portfolio Assistant. I can help you explore his background, skills and projects, or plan and explain an ICT or software development project."
 };
 
 const MARKDOWN_TOKEN = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
