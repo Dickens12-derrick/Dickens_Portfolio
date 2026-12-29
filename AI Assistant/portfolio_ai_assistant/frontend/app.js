@@ -1,5 +1,4 @@
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
-const PRODUCTION_API_URL = 'https://dickens-portfolio.onrender.com';
 const REQUEST_TIMEOUT_MS = 60_000;
 const WAKE_UP_MESSAGE = 'Waking up AI assistant, please wait...';
 const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -22,29 +21,23 @@ function normalizeApiUrl(rawUrl) {
 }
 
 function resolveApiBaseUrl() {
+  const runningLocally = isLocalHostname(window.location.hostname);
+  if (!runningLocally) {
+    return '';
+  }
+
   const configuredRaw = (
     import.meta.env?.VITE_AI_API_URL
     || document.querySelector('meta[name="assistant-api-url"]')?.content
     || ''
   ).trim();
   const normalizedConfigured = normalizeApiUrl(configuredRaw);
-  const runningLocally = isLocalHostname(window.location.hostname);
 
   if (normalizedConfigured) {
-    let configuredIsLocal = false;
-    try {
-      configuredIsLocal = isLocalHostname(new URL(normalizedConfigured).hostname);
-    } catch {
-      configuredIsLocal = false;
-    }
-    if (!runningLocally && configuredIsLocal) {
-      console.warn(`[Portfolio AI] Ignoring local API URL ("${normalizedConfigured}") on a non-localhost domain.`);
-      return PRODUCTION_API_URL;
-    }
     return normalizedConfigured;
   }
 
-  return runningLocally ? window.location.origin.replace(/\/+$/, '') : PRODUCTION_API_URL;
+  return window.location.origin.replace(/\/+$/, '');
 }
 
 const API_BASE_URL = resolveApiBaseUrl();
@@ -56,7 +49,7 @@ function buildApiUrl(path) {
 let backendAwake = false;
 const startupHealthRequest = fetch(buildApiUrl('/api/health'), {
   method: 'GET',
-  mode: 'cors',
+  mode: API_BASE_URL ? 'cors' : 'same-origin',
   cache: 'no-store'
 }).then((response) => {
   if (response.ok) backendAwake = true;
@@ -262,7 +255,7 @@ async function sendMessage(messageText) {
   try {
     const response = await fetch(buildApiUrl('/api/chat'), {
       method: 'POST',
-      mode: 'cors',
+      mode: API_BASE_URL ? 'cors' : 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({

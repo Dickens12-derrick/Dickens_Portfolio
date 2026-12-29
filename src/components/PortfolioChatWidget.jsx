@@ -213,13 +213,9 @@ export default function PortfolioChatWidget() {
       : null;
 
     try {
-      if (!API_BASE_URL) {
-        throw new Error('VITE_AI_API_URL is not configured for this deployment.');
-      }
-
       const response = await fetch(buildAiApiUrl('/api/chat'), {
         method: 'POST',
-        mode: 'cors',
+        mode: API_BASE_URL ? 'cors' : 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({

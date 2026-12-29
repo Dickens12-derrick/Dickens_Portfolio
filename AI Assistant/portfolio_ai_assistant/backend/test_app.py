@@ -240,7 +240,7 @@ class ProviderConfigurationTests(unittest.TestCase):
             reloaded = importlib.reload(app)
             self.assertEqual(reloaded.GEMINI_API_KEY, "secondary-test-key")
             self.assertEqual(reloaded.GEMINI_KEY_SOURCE, "GEMINI_API_KEY_2")
-            self.assertEqual(reloaded.OPENROUTER_MODEL, "openrouter/free")
+            self.assertEqual(reloaded.OPENROUTER_MODEL, "meta-llama/llama-3.3-70b-instruct:free")
             self.assertIsNotNone(reloaded.gemini_client)
         importlib.reload(app)
 
@@ -269,7 +269,7 @@ class ProviderConfigurationTests(unittest.TestCase):
             data = health_check()
         self.assertEqual(data["provider_order"], ["gemini", "openrouter"])
         self.assertFalse(data["openai_enabled"])
-        self.assertEqual(data["openrouter_model"], "openrouter/free")
+        self.assertEqual(data["openrouter_model"], "meta-llama/llama-3.3-70b-instruct:free")
         self.assertEqual(app.OPENROUTER_BASE_URL, "https://openrouter.ai/api/v1")
 
     def test_markdown_sections_are_cached(self):
@@ -310,14 +310,14 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(reply, "A concise answer.")
         self.assertIsNone(action)
         request = client.chat.completions.create.call_args.kwargs
-        self.assertEqual(request["model"], "openrouter/free")
+        self.assertEqual(request["model"], "meta-llama/llama-3.3-70b-instruct:free")
         self.assertEqual(request["messages"][0], {
             "role": "system",
             "content": "Portfolio system context",
         })
-        self.assertEqual(request["max_tokens"], 600)
+        self.assertEqual(request["max_tokens"], 800)
 
-    def test_openrouter_tool_retry_and_followup_allow_600_tokens(self):
+    def test_openrouter_tool_retry_and_followup_allow_800_tokens(self):
         error = RuntimeError("tools not supported")
         error.status_code = 400
         client = MagicMock()
@@ -332,7 +332,7 @@ class ProviderConfigurationTests(unittest.TestCase):
         self.assertEqual(reply, "A complete answer with study resources.")
         self.assertEqual(client.chat.completions.create.call_count, 2)
         for call in client.chat.completions.create.call_args_list:
-            self.assertEqual(call.kwargs["max_tokens"], 600)
+            self.assertEqual(call.kwargs["max_tokens"], 800)
 
     def test_openrouter_done_placeholder_returns_empty_string(self):
         client = MagicMock()
@@ -363,7 +363,7 @@ class ProviderConfigurationTests(unittest.TestCase):
             reply, _ = generate_with_openrouter("Instructions", [], "Hello!")
 
         self.assertEqual(reply, "")
-        self.assertEqual(client.chat.completions.create.call_args.kwargs["max_tokens"], 600)
+        self.assertEqual(client.chat.completions.create.call_args.kwargs["max_tokens"], 800)
 
     def test_openrouter_empty_content_returns_empty_string(self):
         client = MagicMock()

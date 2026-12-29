@@ -50,7 +50,7 @@ GEMINI_API_KEY, GEMINI_KEY_SOURCE = _select_gemini_key(
 GEMINI_MODEL = _configured_value("GEMINI_MODEL", "gemini-2.5-flash")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_MODEL = "openrouter/free"
+OPENROUTER_MODEL = _configured_value("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
 OWNER_ROLE = os.getenv("OWNER_ROLE", "ICT Student and Aspiring Developer")
 
@@ -405,7 +405,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 messages=messages,
                 tools=OPENROUTER_TOOLS,
                 tool_choice="auto",
-                max_tokens=600,
+                max_tokens=800,
             )
         except Exception as exc:
             # Some free OpenRouter models do not support tool calling.
@@ -417,7 +417,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
                 completion = openrouter_client.chat.completions.create(
                     model=OPENROUTER_MODEL,
                     messages=messages,
-                    max_tokens=600,
+                    max_tokens=800,
                 )
             else:
                 raise
@@ -447,7 +447,7 @@ def generate_with_openrouter(system_instructions: str, history: list[dict], user
             followup = openrouter_client.chat.completions.create(
                 model=OPENROUTER_MODEL,
                 messages=messages,
-                max_tokens=600,
+                max_tokens=800,
             )
             return _normalize_provider_reply(followup.choices[0].message.content), action_taken
 
@@ -937,9 +937,17 @@ def chat_endpoint(payload: ChatRequest):
         try:
             candidate, action = generate(system_instructions, history, payload.message)
             if not isinstance(candidate, str) or not candidate.strip():
-                raise ValueError("provider returned an empty reply")
+                warning = f"{provider_name}: returned an empty reply"
+                errors.append(warning)
+                logger.warning("[PORTFOLIO AI] [%s WARNING] %s", provider_name, warning)
+                print(f"[PORTFOLIO AI] [{provider_name} WARNING] {warning}", flush=True)
+                continue
             if candidate.strip().casefold() == "done!":
-                raise ValueError("provider returned the placeholder reply 'Done!'")
+                warning = f"{provider_name}: returned placeholder reply 'Done!'"
+                errors.append(warning)
+                logger.warning("[PORTFOLIO AI] [%s WARNING] %s", provider_name, warning)
+                print(f"[PORTFOLIO AI] [{provider_name} WARNING] {warning}", flush=True)
+                continue
             if looks_like_raw_dump(candidate):
                 warning = f"{provider_name}: raw Markdown dump detected"
                 errors.append(warning)
