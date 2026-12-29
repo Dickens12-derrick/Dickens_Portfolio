@@ -78,9 +78,14 @@ print(startup_summary, flush=True)
 default_cors_origins = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
     "https://dickens-portfolio-chi.vercel.app",
 ]
-vercel_origin_pattern = r"^https://dickens-portfolio(?:-[a-z0-9-]+)*\.vercel\.app$"
+allowed_origin_regex = (
+    r"^(?:https://[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.vercel\.app"
+    r"|http://(?:localhost|127\.0\.0\.1)(?::\d+)?)$"
+)
 configured_cors_origins = [
     origin.strip().rstrip("/")
     for origin in os.getenv("CORS_ORIGINS", "").split(",")
@@ -93,10 +98,11 @@ app = FastAPI(title=f"{OWNER_NAME} Portfolio AI Assistant API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_origin_regex=vercel_origin_pattern,
+    allow_origin_regex=allowed_origin_regex,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+    max_age=600,
 )
 
 INQUIRIES_LOG = Path(__file__).parent / "inquiries.jsonl"
@@ -874,6 +880,11 @@ class ChatResponse(BaseModel):
     thread_id: str
     reply: str
     action_taken: Optional[str] = None
+
+
+@app.get("/health")
+def lightweight_health_check():
+    return {"status": "ok"}
 
 
 @app.get("/api/health")

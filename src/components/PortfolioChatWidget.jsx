@@ -1,23 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  API_BASE_URL,
+  REQUEST_TIMEOUT_MS,
+  WAKE_UP_MESSAGE,
+  buildAiApiUrl,
+  isAiBackendAwake,
+  markAiBackendAwake
+} from '../utils/aiApi';
 import './PortfolioChatWidget.css';
 
 const THREAD_STORAGE_KEY = 'portfolio_assistant_thread_id';
-const configuredApiUrl = import.meta.env.VITE_AI_API_URL?.trim();
-const DEFAULT_API_URL = import.meta.env.DEV
-  ? 'http://127.0.0.1:8000'
-  : 'https://dickens-portfolio.onrender.com';
-const configuredApiIsLocal = (() => {
-  if (!configuredApiUrl) return false;
-  try {
-    return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(configuredApiUrl).hostname);
-  } catch {
-    return false;
-  }
-})();
-const API_BASE_URL = (configuredApiUrl && !(import.meta.env.PROD && configuredApiIsLocal)
-  ? configuredApiUrl
-  : DEFAULT_API_URL)
-  .replace(/\/+$/, '');
 
 const STARTER_PROMPTS = [
   'What technologies does Derrick work with?',
@@ -198,28 +190,44 @@ export default function PortfolioChatWidget() {
     if (!trimmedMessage || isSending) return;
 
     const responseId = `assistant-${Date.now()}`;
+    const initialStatus = isAiBackendAwake() ? 'Thinking...' : WAKE_UP_MESSAGE;
     setMessages((current) => [
       ...current,
       { id: `user-${Date.now()}`, role: 'user', text: trimmedMessage },
-      { id: responseId, role: 'assistant', text: 'Thinking...' }
+      { id: responseId, role: 'assistant', text: initialStatus }
     ]);
     setDraft('');
     setIsOpen(true);
     setIsSending(true);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const wakeUpTimerId = isAiBackendAwake()
+      ? setTimeout(() => {
+          setMessages((current) => current.map((item) => (
+            item.id === responseId && item.text === 'Thinking...'
+              ? { ...item, text: WAKE_UP_MESSAGE }
+              : item
+          )));
+        }, 4000)
+      : null;
 
     try {
       if (!API_BASE_URL) {
         throw new Error('VITE_AI_API_URL is not configured for this deployment.');
       }
 
-      const response = await fetch(`${API_BASE_URL}/api/chat`, {
+      const response = await fetch(buildAiApiUrl('/api/chat'), {
         method: 'POST',
+        mode: 'cors',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           message: trimmedMessage,
           thread_id: localStorage.getItem(THREAD_STORAGE_KEY)
         })
       });
+      markAiBackendAwake();
       const data = await response.json().catch(() => null);
 
       if (!data || typeof data !== 'object') {
@@ -245,16 +253,23 @@ export default function PortfolioChatWidget() {
           : item
       )));
     } catch (error) {
-      const messageText = error instanceof Error ? error.message : 'An unexpected error occurred.';
+      let friendlyMessage;
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        friendlyMessage = 'The AI assistant took too long to wake up (timed out after 60 seconds). Please try again in a moment.';
+      } else if (error instanceof TypeError) {
+        friendlyMessage = 'Unable to connect to the AI assistant right now. The server may still be waking up or your network connection was interrupted. Please try again in a moment.';
+      } else {
+        const detail = error instanceof Error ? error.message : 'An unexpected error occurred.';
+        friendlyMessage = `I couldn't reach the portfolio assistant: ${detail}`;
+      }
       setMessages((current) => current.map((item) => (
         item.id === responseId
-          ? {
-              ...item,
-              text: `I couldn't reach the portfolio assistant: ${messageText} Check that the API is available and VITE_AI_API_URL points to it.`
-            }
+          ? { ...item, text: friendlyMessage }
           : item
       )));
     } finally {
+      clearTimeout(timeoutId);
+      if (wakeUpTimerId) clearTimeout(wakeUpTimerId);
       setIsSending(false);
       inputRef.current?.focus();
     }

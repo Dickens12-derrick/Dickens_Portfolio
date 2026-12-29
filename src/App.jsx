@@ -27,6 +27,7 @@ import { FaXTwitter } from 'react-icons/fa6';
 import profileImage from './assets/derrick.jpeg';
 import './App.css';
 import PortfolioChatWidget from './components/PortfolioChatWidget.jsx';
+import { prewarmAiBackend } from './utils/aiApi.js';
 
 function BackgroundScene({ theme }) {
   const mountRef = useRef(null);
@@ -194,7 +195,7 @@ export default function App() {
   const form = useRef();
 
   useEffect(() => {
-    fetch('https://dickens-portfolio.onrender.com/api/health').catch(() => undefined);
+    prewarmAiBackend();
   }, []);
 
   useEffect(() => {

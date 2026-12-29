@@ -196,20 +196,37 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
 
 class ProviderConfigurationTests(unittest.TestCase):
-    def test_cors_allows_this_projects_vercel_deployments(self):
+    def test_cors_allows_vercel_and_localhost_and_preflight_headers(self):
         middleware = next(
             item for item in app.app.user_middleware
             if item.cls is app.CORSMiddleware
         )
+        pattern = middleware.kwargs["allow_origin_regex"]
 
-        self.assertRegex(
+        for origin in (
+            "https://dickens-portfolio-chi.vercel.app",
             "https://dickens-portfolio-git-main-dickens12-derrick.vercel.app",
-            middleware.kwargs["allow_origin_regex"],
-        )
-        self.assertNotRegex(
-            "https://unrelated-project.vercel.app",
-            middleware.kwargs["allow_origin_regex"],
-        )
+            "https://preview-deploy.vercel.app",
+            "http://localhost:5173",
+            "http://localhost:3000",
+            "http://127.0.0.1:4173",
+        ):
+            with self.subTest(allowed=origin):
+                self.assertRegex(origin, pattern)
+
+        for origin in (
+            "http://insecure-app.vercel.app",
+            "https://evil.com",
+            "https://vercel.app.evil.com",
+        ):
+            with self.subTest(rejected=origin):
+                self.assertNotRegex(origin, pattern)
+
+        self.assertEqual(middleware.kwargs["allow_methods"], ["GET", "POST", "OPTIONS"])
+        self.assertEqual(middleware.kwargs["allow_headers"], ["Content-Type", "Authorization"])
+
+    def test_lightweight_health_endpoint_returns_ok(self):
+        self.assertEqual(app.lightweight_health_check(), {"status": "ok"})
 
     def test_gemini_key_2_is_used_when_primary_key_is_missing(self):
         env = {
