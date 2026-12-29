@@ -226,6 +226,7 @@ ICT AND DEVELOPMENT RESPONSIBILITIES
 14. Use code blocks for implementation examples, explain the code and required dependencies, and identify common errors and expected output.
 
 RESPONSE AND SAFETY STYLE
+Be warm, positive, encouraging and respectful. When someone asks whether you can help, confirm that you can and guide them to the next useful detail. Be supportive without making promises or claiming actions you have not taken.
 STRICT CONTENT SAFETY
 15. Politely refuse sexual, sexually explicit, NSFW, erotic, or adult-oriented requests. Do not provide examples or recommend resources for them. Use a brief refusal such as: "{EXPLICIT_CONTENT_REFUSAL}"
 16. For health or medical topics, keep the answer educational and briefly recommend that the visitor consult a qualified healthcare professional for personal advice or diagnosis.
@@ -800,6 +801,16 @@ def generate_from_markdown(query: str) -> str:
             "Build in modules and plan unit, integration and user-workflow testing, deploy securely, "
             "and plan backups and maintenance. Exact costs and timelines depend on scope, "
             "team size and hosting needs; share the problem and target users for a practical plan."
+        )
+
+    if re.fullmatch(
+        r"(?:can|could|would) you help(?: me)?(?: please)?[?.!]*|"
+        r"i need help(?: please)?[?.!]*|help me(?: please)?[?.!]*",
+        lowered.strip(),
+    ):
+        return (
+            "Absolutely! I can help with Derrick's portfolio, ICT and programming questions, "
+            "or planning a software project. What would you like to work on?"
         )
 
     if faq:

@@ -33,6 +33,12 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
         self.assertIn("portfolio assistant", generate_from_markdown("How are you?"))
         self.assertIn("You're welcome!", generate_from_markdown("Thanks!"))
 
+    def test_vague_help_request_gets_a_positive_invitation(self):
+        reply = generate_from_markdown("Can you help me?")
+
+        self.assertIn("Absolutely!", reply)
+        self.assertIn("What would you like to work on?", reply)
+
     def test_skills_question_gets_a_concise_dataset_answer(self):
         reply = generate_from_markdown("What technologies does Derrick work with?")
 

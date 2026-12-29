@@ -14,7 +14,7 @@ const sendButton = document.getElementById('sendBtn');
 const chatMessages = document.getElementById('chatMessages');
 const starterPrompts = document.getElementById('starterPrompts');
 const assistantStatus = document.getElementById('assistantStatus');
-const welcomeMessage = "Hi! I'm Derrick's portfolio assistant. Ask me about his studies, skills, projects, or how to get in touch.";
+const welcomeMessage = "Hello! Welcome to Derrick's Portfolio Assistant. I'm happy to help you explore his background, skills and projects, or answer ICT and software development questions.";
 
 function openChat() {
   chatPanel.hidden = false;

@@ -29,7 +29,7 @@ const STARTER_PROMPTS = [
 const welcomeMessage = {
   id: 'welcome',
   role: 'assistant',
-  text: "Hello! Welcome to Derrick's Portfolio Assistant. I can help you explore his background, skills and projects, or plan and explain an ICT or software development project."
+  text: "Hello! Welcome to Derrick's Portfolio Assistant. I'm happy to help you explore his background, skills and projects, or answer ICT and software development questions."
 };
 
 const MARKDOWN_TOKEN = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;

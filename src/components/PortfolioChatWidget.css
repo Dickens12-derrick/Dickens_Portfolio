@@ -301,6 +301,22 @@
   }
 }
 
+@supports not (height: 100dvh) {
+  .portfolio-chat__panel {
+    height: min(36rem, calc(100vh - 5.5rem));
+    max-height: calc(100vh - 5.5rem);
+    min-height: min(16rem, calc(100vh - 5.5rem));
+  }
+
+  @media (max-width: 480px) {
+    .portfolio-chat__panel {
+      height: min(38rem, calc(100vh - 5.25rem - env(safe-area-inset-top)));
+      max-height: calc(100vh - 5.25rem - env(safe-area-inset-top));
+      min-height: min(16rem, calc(100vh - 5.25rem - env(safe-area-inset-top)));
+    }
+  }
+}
+
 @media (max-height: 520px) {
   .portfolio-chat__panel {
     height: calc(100dvh - 5rem - env(safe-area-inset-top));

@@ -484,7 +484,7 @@ h1 {
 .chat-widget {
   position: fixed;
   right: max(1.25rem, calc((100vw - 1120px) / 2));
-  bottom: 1.25rem;
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
   z-index: 15;
 }
 
@@ -509,6 +509,7 @@ h1 {
   bottom: 4.1rem;
   display: flex;
   width: min(390px, calc(100vw - 2rem));
+  max-height: calc(100vh - 7rem);
   height: min(590px, calc(100dvh - 7rem));
   flex-direction: column;
   overflow: hidden;
@@ -557,6 +558,7 @@ h1 {
 .chat-messages {
   display: flex;
   flex: 1;
+  min-height: 0;
   flex-direction: column;
   gap: 0.75rem;
   overflow-y: auto;
@@ -752,8 +754,37 @@ h1 {
   }
 
   .chat-widget {
-    right: 0.75rem;
-    bottom: 0.75rem;
+    right: max(0.75rem, env(safe-area-inset-right));
+    bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  .chat-panel {
+    width: calc(100vw - 1.5rem);
+    height: min(590px, calc(100dvh - 5.5rem - env(safe-area-inset-top)));
+    max-height: calc(100dvh - 5.5rem - env(safe-area-inset-top));
+    border-radius: 1rem;
+  }
+
+  .chat-header,
+  .chat-messages {
+    padding: 0.75rem;
+  }
+
+  .chat-form {
+    padding: 0.65rem;
+  }
+}
+
+@supports not (height: 100dvh) {
+  .chat-panel {
+    height: min(590px, calc(100vh - 7rem));
+  }
+
+  @media (max-width: 520px) {
+    .chat-panel {
+      height: min(590px, calc(100vh - 5.5rem - env(safe-area-inset-top)));
+      max-height: calc(100vh - 5.5rem - env(safe-area-inset-top));
+    }
   }
 }
 
