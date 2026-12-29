@@ -573,6 +573,15 @@ class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
         self.assertIn(app.EXPLICIT_CONTENT_REFUSAL, instructions)
         self.assertNotIn("Do not answer unrelated general-knowledge topics", instructions)
 
+    def test_system_instructions_encourage_independent_reasoning_and_innovation(self):
+        instructions = build_system_instructions("PORTFOLIO KNOWLEDGE placeholder")
+
+        self.assertIn("CRITICAL THINKING AND INNOVATION", instructions)
+        self.assertIn("distinguish facts, assumptions, and proposals", instructions)
+        self.assertIn("up to three meaningfully different options", instructions)
+        self.assertIn("limited connectivity", instructions)
+        self.assertIn("never claim to have tested, implemented, or verified anything you have not", instructions)
+
     def test_educational_questions_across_fields_get_explanations_and_referrals(self):
         cases = (
             (
