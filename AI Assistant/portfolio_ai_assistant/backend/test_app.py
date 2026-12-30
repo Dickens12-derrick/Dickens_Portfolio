@@ -7,18 +7,22 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import app
+import ingest
 from app import (
     ChatRequest,
     build_system_instructions,
     chat_endpoint,
     clean_chat_reply,
+    format_retrieved_chunk,
     generate_from_markdown,
     generate_with_gemini,
     generate_with_openrouter,
     health_check,
     load_markdown_sections,
+    looks_like_raw_dump,
     retrieve_local_context,
     retrieve_portfolio_context,
+    retrieve_supabase_hybrid_context,
 )
 
 
@@ -60,6 +64,21 @@ class MarkdownAssistantReplyTests(unittest.TestCase):
 
         self.assertIn("does not specify", reply)
         self.assertNotIn("timetable", reply)
+
+    def test_specific_project_database_question_returns_documented_database(self):
+        reply = generate_from_markdown("What database does the RIMA East Africa Management System use?")
+
+        self.assertIn("RIMA East Africa Management System", reply)
+        self.assertIn("MariaDB/MySQL", reply)
+
+    def test_synced_skills_and_projects_are_searchable_offline(self):
+        projects_reply = generate_from_markdown("Tell me about Derrick's projects.")
+        self.assertIn("RIMA East Africa Management System", projects_reply)
+        self.assertIn("Busiime Seed Sec Sch Website", projects_reply)
+
+        skills_reply = generate_from_markdown("Does Derrick know MariaDB and phpMyAdmin?")
+        self.assertIn("MariaDB/MySQL", skills_reply)
+        self.assertIn("phpMyAdmin", skills_reply)
 
     def test_general_projects_question_gets_a_short_project_list(self):
         reply = generate_from_markdown("Tell me about Derrick's projects.")
@@ -269,19 +288,101 @@ class ProviderConfigurationTests(unittest.TestCase):
             data = health_check()
         self.assertEqual(data["provider_order"], ["gemini", "openrouter"])
         self.assertFalse(data["openai_enabled"])
+        self.assertFalse(data["supabase_configured"])
+        self.assertEqual(data["retrieval_mode"], "local_markdown_fallback")
+        self.assertEqual(data["embedding_model"], "BAAI/bge-small-en-v1.5")
+        self.assertEqual(data["embedding_dims"], 384)
         self.assertEqual(data["openrouter_model"], "meta-llama/llama-3.3-70b-instruct:free")
         self.assertEqual(app.OPENROUTER_BASE_URL, "https://openrouter.ai/api/v1")
+
+    def test_health_reports_hybrid_search_when_supabase_configured(self):
+        with patch("app.supabase", object()):
+            data = health_check()
+        self.assertTrue(data["supabase_configured"])
+        self.assertEqual(data["retrieval_mode"], "supabase_hybrid_search")
 
     def test_markdown_sections_are_cached(self):
         first_load = load_markdown_sections()
 
         self.assertIs(first_load, load_markdown_sections())
 
-    def test_portfolio_context_uses_local_markdown_without_vector_search(self):
-        with patch("app.retrieve_local_context", return_value="local context") as local_context:
+    def test_portfolio_context_falls_back_to_local_markdown_without_supabase(self):
+        with (
+            patch("app.supabase", None),
+            patch("app.retrieve_local_context", return_value="local context") as local_context,
+        ):
             self.assertEqual(retrieve_portfolio_context("portfolio question"), "local context")
 
         local_context.assert_called_once_with("portfolio question")
+
+    def test_portfolio_context_uses_supabase_hybrid_search_when_configured(self):
+        fake_vec = [0.01] * 384
+        fake_rows = [
+            {
+                "source": "projects.md",
+                "content": "ShambaLink Website\nPurpose: Platform for farmers and buyers.",
+                "metadata": {
+                    "source": "projects.md",
+                    "section": "ShambaLink Website",
+                    "category": "portfolio_projects",
+                },
+            }
+        ]
+        mock_supabase = MagicMock()
+        mock_supabase.rpc.return_value.execute.return_value.data = fake_rows
+
+        with (
+            patch("app.supabase", mock_supabase),
+            patch("app.embed_query", return_value=fake_vec) as mock_embed,
+            patch("app.retrieve_local_context") as local_context,
+        ):
+            context = retrieve_portfolio_context("ShambaLink", match_count=5)
+
+        mock_embed.assert_called_once_with("ShambaLink")
+        mock_supabase.rpc.assert_called_once_with(
+            "hybrid_search",
+            {
+                "query_text": "ShambaLink",
+                "query_embedding": fake_vec,
+                "match_count": 5,
+            },
+        )
+        local_context.assert_not_called()
+        self.assertIn("source: projects.md", context)
+        self.assertIn("section: ShambaLink Website", context)
+        self.assertIn("category: portfolio_projects", context)
+        self.assertIn("Platform for farmers and buyers.", context)
+
+    def test_portfolio_context_falls_back_when_hybrid_search_fails(self):
+        mock_supabase = MagicMock()
+        mock_supabase.rpc.return_value.execute.side_effect = RuntimeError("rpc timeout")
+
+        with (
+            patch("app.supabase", mock_supabase),
+            patch("app.embed_query", return_value=[0.01] * 384),
+            patch("app.retrieve_local_context", return_value="local fallback") as local_context,
+            redirect_stdout(io.StringIO()),
+        ):
+            result = retrieve_portfolio_context("What is VITE_?")
+
+        self.assertEqual(result, "local fallback")
+        local_context.assert_called_once_with("What is VITE_?")
+
+    def test_format_retrieved_chunk_normalizes_alias_and_infers_category(self):
+        formatted = format_retrieved_chunk(
+            {
+                "source": "ict_faq_and_advice_2.md",
+                "content": "VITE_ variables are public.",
+                "metadata": {"section": "Environment variables"},
+            }
+        )
+        self.assertIn("[source: ict_faq_and_advice.md | section: Environment variables | category: general_ict]", formatted)
+        self.assertIn("VITE_ variables are public.", formatted)
+
+    def test_clean_chat_reply_and_dump_detection_handle_source_metadata_labels(self):
+        raw = "[source: projects.md | section: ShambaLink | category: portfolio_projects]\nDetails here."
+        self.assertTrue(looks_like_raw_dump(raw))
+        self.assertEqual(clean_chat_reply(raw), "Details here.")
 
     def test_relevant_markdown_is_passed_as_system_context(self):
         context = retrieve_local_context("How can I contact Derrick?")
@@ -570,13 +671,12 @@ class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
     def test_system_instructions_cover_grounding_tutoring_referrals_safety_and_health(self):
         instructions = build_system_instructions("PORTFOLIO KNOWLEDGE placeholder")
 
-        self.assertIn(
-            f"Ground factual claims about {app.OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE",
-            instructions,
-        )
-        self.assertIn("applies ONLY to factual claims about", instructions)
-        self.assertIn("Never invent jobs, skills, projects, metrics, or contact details", instructions)
-        self.assertIn("MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE", instructions)
+        self.assertIn("TWO-MODE ANSWERING RULES", instructions)
+        for category in ("portfolio_profile", "portfolio_projects", "portfolio_resume", "general_ict"):
+            self.assertIn(category, instructions)
+        self.assertIn("Answer STRICTLY from the retrieved context chunks", instructions)
+        self.assertIn("Never guess or invent employers, dates, degrees, jobs, skills, metrics", instructions)
+        self.assertIn("If the retrieved chunks do not contain the requested fact", instructions)
         for field in ("Information Technology (IT)", "Computer Science", "Natural Sciences", "Agriculture", "Health Sciences", "Business"):
             self.assertIn(field, instructions)
         self.assertIn("study or academic question", instructions)
@@ -588,6 +688,7 @@ class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
         self.assertIn("STRICT CONTENT SAFETY", instructions)
         self.assertIn("sexual, sexually explicit, NSFW, erotic, or adult-oriented", instructions)
         self.assertIn(app.EXPLICIT_CONTENT_REFUSAL, instructions)
+        self.assertIn("what can you help with?", instructions)
         self.assertNotIn("Do not answer unrelated general-knowledge topics", instructions)
 
     def test_system_instructions_encourage_independent_reasoning_and_innovation(self):
@@ -642,7 +743,7 @@ class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
 
                 gemini.assert_called_once()
                 instructions = gemini.call_args.args[0]
-                self.assertIn("MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE", instructions)
+                self.assertIn("TWO-MODE ANSWERING RULES", instructions)
                 self.assertEqual(response.reply, answer)
                 self.assertNotEqual(response.reply, "Done!")
 
@@ -662,6 +763,76 @@ class StudyTutorAndSafetyInstructionTests(unittest.TestCase):
 
         openrouter.assert_called_once()
         self.assertEqual(response.reply, answer)
+
+
+class HeadingChunkingAndIngestionTests(unittest.TestCase):
+    def test_splits_on_level_2_headings_with_expected_metadata(self):
+        sample = (
+            "# ICT Projects\n\n"
+            "Intro summary.\n\n"
+            "## Personal Portfolio\n"
+            "- Purpose: One-page site.\n\n"
+            "## ShambaLink Website\n"
+            "- Purpose: Connects farmers and buyers.\n"
+        )
+        chunks = ingest.chunk_markdown_by_heading(sample, "projects.md")
+
+        self.assertEqual(len(chunks), 3)
+        self.assertEqual(chunks[0]["metadata"]["section"], "Introduction")
+        self.assertEqual(chunks[1]["metadata"], {
+            "source": "projects.md",
+            "section": "Personal Portfolio",
+            "category": "portfolio_projects",
+            "chunk_index": 1,
+        })
+        self.assertEqual(chunks[2]["metadata"]["section"], "ShambaLink Website")
+        self.assertIn("Connects farmers and buyers.", chunks[2]["content"])
+
+    def test_normalizes_ict_faq_alias_and_maps_all_categories(self):
+        sample = "# Title\n\n## What is VITE_?\nVITE_ vars are public.\n"
+        chunks = ingest.chunk_markdown_by_heading(sample, "ict_faq_and_advice_2.md")
+
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["source"], "ict_faq_and_advice.md")
+        self.assertEqual(chunks[0]["metadata"]["source"], "ict_faq_and_advice.md")
+        self.assertEqual(chunks[0]["metadata"]["section"], "What is VITE_?")
+        self.assertEqual(chunks[0]["metadata"]["category"], "general_ict")
+
+        self.assertEqual(ingest.get_source_category("profile.md"), "portfolio_profile")
+        self.assertEqual(ingest.get_source_category("projects.md"), "portfolio_projects")
+        self.assertEqual(ingest.get_source_category("resume.md"), "portfolio_resume")
+        self.assertEqual(ingest.get_source_category("ict_faq_and_advice.md"), "general_ict")
+
+    def test_ingest_clears_existing_rows_and_inserts_384_dim_records(self):
+        mock_supabase = MagicMock()
+        fake_embed_model = MagicMock()
+        fake_embed_model.embed.side_effect = lambda texts: [[0.5] * 384 for _ in texts]
+
+        with redirect_stdout(io.StringIO()):
+            records = ingest.ingest(
+                clear_existing=True,
+                supabase_client=mock_supabase,
+                embed_model=fake_embed_model,
+            )
+
+        self.assertGreater(len(records), 0)
+        mock_supabase.table.assert_any_call("portfolio_documents")
+        mock_supabase.table.return_value.delete.return_value.neq.assert_called_once_with("id", 0)
+        mock_supabase.table.return_value.insert.assert_called_once()
+        inserted = mock_supabase.table.return_value.insert.call_args.args[0]
+        self.assertEqual(len(inserted), len(records))
+        for row in inserted:
+            self.assertEqual(len(row["embedding"]), 384)
+            self.assertIn("source", row["metadata"])
+            self.assertIn("section", row["metadata"])
+            self.assertIn("category", row["metadata"])
+            self.assertNotIn("ict_faq_and_advice_2.md", row["source"])
+
+    def test_embed_texts_rejects_wrong_dimension(self):
+        fake_embed_model = MagicMock()
+        fake_embed_model.embed.return_value = [[0.1] * 128]
+        with self.assertRaises(ValueError):
+            ingest.embed_texts(["test"], embed_model=fake_embed_model)
 
 
 if __name__ == "__main__":

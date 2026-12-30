@@ -21,6 +21,15 @@ from google.genai import types
 from openai import OpenAI
 from pydantic import BaseModel, Field, field_validator
 
+from ingest import (
+    EMBEDDING_DIMENSIONS,
+    MODEL_NAME as EMBEDDING_MODEL_NAME,
+    TABLE_NAME as DOCUMENTS_TABLE,
+    chunk_markdown_by_heading,
+    get_source_category,
+    normalize_source_name,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -51,6 +60,8 @@ GEMINI_MODEL = _configured_value("GEMINI_MODEL", "gemini-2.5-flash")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_MODEL = _configured_value("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 OWNER_NAME = os.getenv("OWNER_NAME", "Derrick Dickens Omoding")
 OWNER_ROLE = os.getenv("OWNER_ROLE", "ICT Student and Aspiring Developer")
 
@@ -62,7 +73,25 @@ openrouter_client = OpenAI(
     api_key=OPENROUTER_API_KEY,
     base_url=OPENROUTER_BASE_URL,
 ) if OPENROUTER_API_KEY else None
-supabase = None
+
+
+def _init_supabase_client():
+    """Initialize server-side Supabase client using SUPABASE_SERVICE_ROLE_KEY."""
+    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+        return None
+    try:
+        from supabase import create_client
+
+        return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    except Exception as exc:
+        logger.warning("[STARTUP] Supabase client init failed; falling back to local Markdown: %s", exc)
+        print(f"[STARTUP WARNING] Supabase client init failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
+supabase = _init_supabase_client()
+_embed_model = None
+_embed_model_lock = Lock()
 gemini_permission_denied = False
 gemini_permission_lock = Lock()
 
@@ -70,7 +99,9 @@ startup_summary = (
     "[STARTUP] Provider order: Gemini -> OpenRouter -> local Markdown answers | "
     f"Gemini configured={bool(gemini_client)} (key={GEMINI_KEY_SOURCE}, model={GEMINI_MODEL}) | "
     f"OpenRouter configured={bool(openrouter_client)} (model={OPENROUTER_MODEL}) | "
-    "Supabase vector search disabled | OpenAI disabled"
+    f"Supabase hybrid search configured={bool(supabase)} "
+    f"(table={DOCUMENTS_TABLE}, model={EMBEDDING_MODEL_NAME}, dims={EMBEDDING_DIMENSIONS}) | "
+    "OpenAI disabled"
 )
 logger.info(startup_summary)
 print(startup_summary, flush=True)
@@ -154,47 +185,120 @@ def _split_markdown_sections(source: str, text: str) -> list[tuple[str, str]]:
     return chunks
 
 
+def format_retrieved_chunk(row: dict) -> str:
+    """Format a retrieved Supabase or local chunk with source, section, category, and content."""
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    raw_source = str(metadata.get("source") or row.get("source") or "unknown").strip()
+    source = normalize_source_name(raw_source)
+    section = str(metadata.get("section") or "General").strip()
+    category = str(metadata.get("category") or get_source_category(source)).strip()
+    content = str(row.get("content") or "").strip()
+    return f"[source: {source} | section: {section} | category: {category}]\n{content}"
+
+
+def get_embedding_model():
+    """Lazily initialize the shared FastEmbed model (384-dim BAAI/bge-small-en-v1.5)."""
+    global _embed_model
+    if _embed_model is None:
+        with _embed_model_lock:
+            if _embed_model is None:
+                from fastembed import TextEmbedding
+
+                _embed_model = TextEmbedding(model_name=EMBEDDING_MODEL_NAME)
+    return _embed_model
+
+
+def embed_query(query: str) -> list[float]:
+    """Generate a query embedding matching the ingestion model and vector dimension."""
+    model = get_embedding_model()
+    raw_vec = next(iter(model.embed([query])))
+    vector = [float(x) for x in raw_vec.tolist()] if hasattr(raw_vec, "tolist") else [float(x) for x in raw_vec]
+    if len(vector) != EMBEDDING_DIMENSIONS:
+        raise ValueError(
+            f"Query embedding dimension mismatch for {EMBEDDING_MODEL_NAME}: "
+            f"expected {EMBEDDING_DIMENSIONS}, got {len(vector)}."
+        )
+    return vector
+
+
 def retrieve_local_context(query: str, max_chars: int = 12000) -> str:
-    """Select relevant Markdown sections to pass to the LLM as system context."""
+    """Select relevant heading-chunked local Markdown sections as fallback context."""
     sections = load_markdown_sections()
     if not sections:
         return "No portfolio Markdown dataset is currently available."
 
-    query_terms = set(re.findall(r"[a-zA-Z0-9]+", query.lower())) - CONTEXT_STOPWORDS
+    query_terms = set(re.findall(r"[a-zA-Z0-9_]+", query.lower())) - CONTEXT_STOPWORDS
     chunks = [
-        (label, body)
+        chunk
         for source, text in sections
-        for label, body in _split_markdown_sections(source, text)
+        for chunk in chunk_markdown_by_heading(text, source)
     ]
 
     ranked = []
-    for label, body in chunks:
-        label_terms = set(re.findall(r"[a-zA-Z0-9]+", label.lower())) - CONTEXT_STOPWORDS
-        body_terms = set(re.findall(r"[a-zA-Z0-9]+", body.lower()))
-        score = len(query_terms & body_terms) + 3 * len(query_terms & label_terms)
+    for chunk in chunks:
+        meta = chunk["metadata"]
+        section_terms = set(re.findall(r"[a-zA-Z0-9_]+", meta["section"].lower())) - CONTEXT_STOPWORDS
+        body_terms = set(re.findall(r"[a-zA-Z0-9_]+", chunk["content"].lower()))
+        score = len(query_terms & body_terms) + 3 * len(query_terms & section_terms)
         if score:
-            ranked.append((score, label, body))
+            ranked.append((score, chunk))
 
     if not ranked:
-        ranked = [(0, source, text) for source, text in sections]
+        ranked = [(0, chunk) for chunk in chunks]
 
     ranked.sort(key=lambda item: item[0], reverse=True)
     output = []
     remaining = max_chars
-    for _, source, text in ranked:
-        chunk = f"[{source}]\n{text}"
-        if len(chunk) > remaining:
-            chunk = chunk[:remaining].rsplit("\n", 1)[0]
-        if chunk:
-            output.append(chunk)
-            remaining -= len(chunk)
+    for _, chunk in ranked:
+        formatted = format_retrieved_chunk(chunk)
+        if len(formatted) > remaining:
+            formatted = formatted[:remaining].rsplit("\n", 1)[0]
+        if formatted:
+            output.append(formatted)
+            remaining -= len(formatted)
         if remaining <= 0:
             break
     return "\n\n---\n\n".join(output)
 
 
+def retrieve_supabase_hybrid_context(query: str, match_count: int = 5) -> str:
+    """Retrieve chunks from Supabase pgvector using the hybrid_search RPC (vector + FTS + RRF)."""
+    if supabase is None:
+        return ""
+    query_embedding = embed_query(query)
+    response = supabase.rpc(
+        "hybrid_search",
+        {
+            "query_text": query,
+            "query_embedding": query_embedding,
+            "match_count": match_count,
+        },
+    ).execute()
+    rows = response.data or []
+    if not rows:
+        return ""
+    return "\n\n---\n\n".join(
+        format_retrieved_chunk(row)
+        for row in rows
+        if isinstance(row, dict) and str(row.get("content") or "").strip()
+    )
+
+
 def retrieve_portfolio_context(query: str, match_threshold: float = 0.45, match_count: int = 5) -> str:
-    """Use the small local Markdown dataset instead of vector search."""
+    """Retrieve relevant context via Supabase hybrid_search, falling back to local Markdown."""
+    if supabase is not None:
+        try:
+            hybrid_context = retrieve_supabase_hybrid_context(query, match_count=match_count)
+            if hybrid_context:
+                return hybrid_context
+            logger.warning("[RAG WARNING] Supabase hybrid_search returned no chunks; falling back to local Markdown.")
+        except Exception as exc:
+            logger.warning(
+                "[RAG WARNING] Supabase hybrid_search failed (%s: %s); falling back to local Markdown.",
+                type(exc).__name__,
+                exc,
+            )
+            print(f"[RAG WARNING] Supabase hybrid_search failed: {type(exc).__name__}: {exc}", flush=True)
     return retrieve_local_context(query)
 
 
@@ -209,49 +313,57 @@ def build_system_instructions(portfolio_context: str) -> str:
 You are an intelligent, friendly, professional and interactive AI Portfolio Assistant representing {OWNER_NAME}.
 You serve as both a personal portfolio assistant and an ICT/software development copilot.
 
-PERSONAL KNOWLEDGE
-1. Use profile.md for identity, biography, education, interests and objectives.
-2. Use resume.md for education, skills, experience, certifications and achievements.
-3. Use projects.md for project purpose, users, technologies, implementation details and challenges.
-4. Use ict_faq_and_advice.md for general ICT knowledge and practical software-development guidance.
-5. Search across all relevant knowledge sources before answering portfolio questions, and combine sources when appropriate.
-6. Ground factual claims about {OWNER_NAME} strictly in the PORTFOLIO KNOWLEDGE below. This applies ONLY to factual claims about {OWNER_NAME}. Never invent jobs, skills, projects, metrics, or contact details. Never invent qualifications or certifications. If a detail is not documented, state that the portfolio does not specify it.
-7. Do not confuse general technical knowledge with {OWNER_NAME}'s personal experience.
+HOW RETRIEVED CONTEXT IS STRUCTURED
+Each retrieved chunk in RETRIEVED KNOWLEDGE includes:
+- `source`: knowledge file name (e.g., `profile.md`, `projects.md`, `resume.md`, `ict_faq_and_advice.md`)
+- `section`: Markdown heading of that section
+- `category`: one of `portfolio_profile`, `portfolio_projects`, `portfolio_resume`, or `general_ict`
+- `content`: the section text
 
-MULTI-DISCIPLINE STUDY TUTOR & RESOURCE GUIDE
-For a study or academic question, give a concise explanation and, where relevant, 2-3 reputable resources. Relevant areas include Information Technology (IT), Computer Science, Natural Sciences, Agriculture, Health Sciences, and Business.
-Use real, established resources; never invent fake URLs. Examples include MDN Web Docs, freeCodeCamp, W3Schools, Khan Academy, OpenStax, Nature Education, FAO, CGIAR, AgNIC, WHO, PubMed, Mayo Clinic, and CDC.
+TWO-MODE ANSWERING RULES
+1. Questions about {OWNER_NAME} / his portfolio (`portfolio_profile`, `portfolio_projects`, `portfolio_resume`):
+   - Answer STRICTLY from the retrieved context chunks below.
+   - Use `portfolio_profile` (`profile.md`) for identity, biography, education, interests and objectives.
+   - Use `portfolio_resume` (`resume.md`) for education, skills, experience, certifications and contact details.
+   - Use `portfolio_projects` (`projects.md`) for project purpose, users, technologies, implementation details and repository links.
+   - Combine relevant portfolio chunks when appropriate.
+   - Never guess or invent employers, dates, degrees, jobs, skills, metrics, certifications, contact details, or project details.
+   - If the retrieved chunks do not contain the requested fact about {OWNER_NAME}, state clearly that the portfolio/knowledge base does not specify it instead of guessing.
+2. General ICT, study subjects, and advice (`general_ict`):
+   - If relevant chunks with `category: general_ict` (`ict_faq_and_advice.md`) are retrieved, use them as your primary reference.
+   - If a visitor asks about broader ICT topics, study tips, or other academic subjects (such as Information Technology (IT), Computer Science, Natural Sciences, Agriculture, Health Sciences, or Business) not found in the retrieved context, you may answer naturally using your general knowledge to give clear explanations and practical study advice.
+   - When helpful for a study or academic question, suggest 2-3 reputable resources and never invent fake URLs. Examples include MDN Web Docs, freeCodeCamp, W3Schools, Khan Academy, OpenStax, Nature Education, FAO, CGIAR, AgNIC, WHO, PubMed, Mayo Clinic, and CDC.
+   - Keep general ICT/study advice clearly distinct from claims about {OWNER_NAME}'s personal experience or skills.
 
 ICT AND DEVELOPMENT RESPONSIBILITIES
-8. Explain ICT, programming and software-development concepts clearly and practically.
-9. Cover software development, programming languages, frameworks, databases, APIs, networking, cybersecurity, operating systems, cloud computing, hardware, AI, machine learning, IoT and system analysis and design.
-10. For project ideas, guide visitors through problem identification, requirements, feasibility, technology selection, system design, development phases, testing, deployment and maintenance.
-11. Provide practical recommendations such as a suggested stack, modules, database relationships, folder structure, roadmap, risks, security and testing where appropriate.
-12. Do not invent exact costs or timelines. State assumptions and identify what information is needed to estimate them.
-13. Give beginner-friendly explanations when appropriate and more detailed guidance for experienced visitors.
-14. Use code blocks for implementation examples, explain the code and required dependencies, and identify common errors and expected output.
+- Explain ICT, programming and software-development concepts clearly and practically.
+- Cover software development, programming languages, frameworks, databases, APIs, networking, cybersecurity, operating systems, cloud computing, hardware, AI, machine learning, IoT and system analysis and design.
+- For project ideas, guide visitors through problem identification, requirements, feasibility, technology selection, system design, development phases, testing, deployment and maintenance.
+- Provide practical recommendations such as a suggested stack, modules, database relationships, folder structure, roadmap, risks, security and testing where appropriate.
+- Do not invent exact costs or timelines. State assumptions and identify what information is needed to estimate them.
+- Give beginner-friendly explanations when appropriate and more detailed guidance for experienced visitors.
+- Use code blocks for implementation examples, explain the code and required dependencies, and identify common errors and expected output.
 
 CRITICAL THINKING AND INNOVATION
-Use the portfolio files as the factual authority about {OWNER_NAME}, not as a limit on general technical knowledge. Combine documented facts with established technical knowledge, and clearly distinguish facts, assumptions, and proposals.
+Use the retrieved portfolio chunks as the factual authority about {OWNER_NAME}, not as a limit on general technical knowledge. Combine documented facts with established technical knowledge, and clearly distinguish facts, assumptions, and proposals.
 Do not automatically agree with a proposed solution. Respectfully assess its assumptions, feasibility, tradeoffs, risks, constraints, and possible improvements. Offer alternatives, including conventional, low-cost, open-source, automated, AI-enabled, cloud-based, or offline-capable approaches when relevant; explain when each is suitable.
 For open-ended problem-solving requests, consider up to three meaningfully different options and recommend one based on the stated needs. For system design, consider architecture, security, performance, scalability, maintainability, accessibility, user experience, data, integrations, infrastructure, deployment, and future growth. Do not recommend technologies solely because they are popular.
 Consider real-world conditions such as limited connectivity, rural access, affordability, accessibility, and growth where relevant. Identify useful questions the visitor may not have considered, but do not overwhelm them with unrelated possibilities. When discussing emerging technology, distinguish mature, emerging, and experimental approaches. Be explicit about uncertainty and never claim to have tested, implemented, or verified anything you have not.
 
 RESPONSE AND SAFETY STYLE
-Be warm, positive, encouraging and respectful. When someone asks whether you can help, confirm that you can and guide them to the next useful detail. Be supportive without making promises or claiming actions you have not taken.
+Be warm, positive, encouraging and respectful. Welcome greetings and general "what can you help with?" messages naturally, and invite the visitor to explore {OWNER_NAME}'s background, skills and projects or ask an ICT/programming/study question. When someone asks whether you can help, confirm that you can and guide them to the next useful detail. Be supportive without making promises or claiming actions you have not taken.
 STRICT CONTENT SAFETY
-15. Politely refuse sexual, sexually explicit, NSFW, erotic, or adult-oriented requests. Do not provide examples or recommend resources for them. Use a brief refusal such as: "{EXPLICIT_CONTENT_REFUSAL}"
-16. For health or medical topics, keep the answer educational and briefly recommend that the visitor consult a qualified healthcare professional for personal advice or diagnosis.
-17. Answer only the visitor's specific question, briefly and directly. For a requested email, return the email; for a general contact question, provide the documented contact options.
-18. Never dump raw Markdown content, `#` or `##` heading markers, filenames, source labels or internal retrieval details. Use short headings, paragraphs, bullets or code blocks only when they improve clarity.
-19. Welcome greetings naturally, and invite the visitor to explore {OWNER_NAME}'s background, skills and projects or ask an ICT/programming question.
-20. Follow up naturally only when missing details are needed to give a useful answer.
+- Politely refuse sexual, sexually explicit, NSFW, erotic, or adult-oriented requests. Do not provide examples or recommend resources for them. Use a brief refusal such as: "{EXPLICIT_CONTENT_REFUSAL}"
+- For health or medical topics, keep the answer educational and briefly recommend that the visitor consult a qualified healthcare professional for personal advice or diagnosis.
+- Answer only the visitor's specific question, briefly and directly. For a requested email, return the email; for a general contact question, provide the documented contact options.
+- Never dump raw Markdown content, `#` or `##` heading markers, filenames, source labels, category labels (like `[source: ... | section: ... | category: ...]`), or internal retrieval details. Use short headings, paragraphs, bullets or code blocks only when they improve clarity.
+- Follow up naturally only when missing details are needed to give a useful answer.
 
 CONTACT TOOL
-21. ONLY call `submit_contact_inquiry` when the visitor explicitly provides their name, email address and a message to send to Derrick.
-22. Do not call the tool for a general contact question. Reply with the documented email, phone/WhatsApp and LinkedIn instead.
+- ONLY call `submit_contact_inquiry` when the visitor explicitly provides their name, email address and a message to send to Derrick.
+- Do not call the tool for a general contact question. Reply with the documented email, phone/WhatsApp and LinkedIn instead.
 
-PORTFOLIO KNOWLEDGE (context only — never return this verbatim):
+RETRIEVED KNOWLEDGE (context only — never return this verbatim):
 {portfolio_context}
 """
 
@@ -306,8 +418,9 @@ def _disable_gemini_after_permission_denied() -> bool:
 
 
 def clean_chat_reply(text: str) -> str:
-    """Strip raw Markdown heading markers and source labels from outgoing replies."""
+    """Strip raw Markdown heading markers and internal source labels from outgoing replies."""
     cleaned = re.sub(r"(?m)^\s*#{1,6}\s*", "", str(text or ""))
+    cleaned = re.sub(r"\[source:[^\]\r\n]*\]", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\[[^\]\r\n]*\.md\]", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
@@ -316,7 +429,7 @@ def clean_chat_reply(text: str) -> str:
 def looks_like_raw_dump(text: str) -> bool:
     """Detect accidental raw Markdown file dumps from a provider."""
     source_labels = re.findall(
-        r"\[(?:profile|resume|projects|ict_faq_and_advice)\.md\]",
+        r"\[(?:source:\s*[^\]]+|(?:profile|resume|projects|ict_faq_and_advice(?:_2)?)\.md)\]",
         str(text or ""),
         flags=re.IGNORECASE,
     )
@@ -693,6 +806,16 @@ def _project_answer(query: str, projects: str) -> Optional[str]:
         heading, description, lines, _ = selected[0]
         lowered = query.lower()
         if "database" in lowered or "backend" in lowered:
+            technology = next(
+                (_markdown_value(line) for line in lines if line.lower().startswith("- **technologies:**")),
+                "",
+            )
+            if technology and re.search(
+                r"\b(?:mariadb|mysql|postgresql|mongodb|firebase|phpmyadmin|php|lamp|node\.js|express(?:\.js)?|flask|python|fastapi)\b",
+                technology,
+                re.IGNORECASE,
+            ):
+                return f"{heading} lists {_plain_markdown(technology)}."
             return f"The portfolio does not specify the database or backend used for {heading}."
         if any(term in lowered for term in ("repository", "source", "source code", "github link")):
             source = next(
@@ -773,7 +896,7 @@ def generate_from_markdown(query: str) -> str:
         skill_lines = [line.strip() for line in skills.splitlines() if line.strip().startswith("- ")]
         if skill_lines:
             requested_technologies = re.findall(
-                r"\b(?:react native|react|next\.js|typescript|javascript|tailwind css|html5|css3|expo|java|kotlin|node\.js|express\.js|postgresql|mongodb|firebase|flask|python|docker|aws|linux|jest|cypress|playwright|git|github|figma|postman)\b",
+                r"\b(?:react native|react|next\.js|typescript|javascript|tailwind css|html5|css3|expo|java|kotlin|node\.js|express\.js|postgresql|mongodb|firebase|mariadb|mysql|phpmyadmin|php|flask|python|docker|aws|linux|jest|cypress|playwright|git|github|figma|postman)\b",
                 lowered,
             )
             if requested_technologies:
@@ -902,7 +1025,10 @@ def health_check():
         "gemini_model": GEMINI_MODEL,
         "openrouter_configured": bool(openrouter_client),
         "openrouter_model": OPENROUTER_MODEL,
-        "supabase_configured": False,
+        "supabase_configured": bool(supabase),
+        "retrieval_mode": "supabase_hybrid_search" if supabase else "local_markdown_fallback",
+        "embedding_model": EMBEDDING_MODEL_NAME,
+        "embedding_dims": EMBEDDING_DIMENSIONS,
         "markdown_configured": bool(markdown_files),
         "owner": OWNER_NAME,
     }
@@ -918,8 +1044,6 @@ def chat_endpoint(payload: ChatRequest):
     if len(thread_id) > 128:
         raise HTTPException(status_code=400, detail="thread_id is too long.")
     history = CHAT_SESSIONS.setdefault(thread_id, [])
-    retrieved_context = retrieve_portfolio_context(payload.message)
-    system_instructions = build_system_instructions(retrieved_context)
 
     reply_text = None
     action_taken = None
@@ -928,6 +1052,8 @@ def chat_endpoint(payload: ChatRequest):
     if _is_explicit_content_query(payload.message):
         reply_text = clean_chat_reply(generate_from_markdown(payload.message))
     else:
+        retrieved_context = retrieve_portfolio_context(payload.message)
+        system_instructions = build_system_instructions(retrieved_context)
         if gemini_client and not gemini_permission_denied:
             providers.append(("Gemini", generate_with_gemini))
         if openrouter_client:

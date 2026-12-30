@@ -11,7 +11,7 @@ He is especially interested in web and mobile development, teamwork, curiosity, 
 ## Technical Skills
 - **Frontend:** React, Next.js, JavaScript, TypeScript, Tailwind CSS, Progressive Web Apps (PWA), HTML5, CSS3
 - **Mobile and applications:** React Native, Expo, MVVM architecture, responsive UI, mobile UX, Java, Kotlin
-- **Backend and databases:** Node.js, Express.js, CRUD operations, REST APIs, GraphQL APIs, PostgreSQL, MongoDB, Firebase, Flask, Python
+- **Backend and databases:** Node.js, Express.js, CRUD operations, REST APIs, GraphQL APIs, PostgreSQL, MongoDB, Firebase, MariaDB/MySQL, phpMyAdmin, PHP, Flask, Python
 - **DevOps and cloud:** Docker, AWS S3, AWS EC2, Vercel, Netlify, GitHub Actions CI/CD, Linux, Render
 - **Testing and tools:** Jest, Cypress, Playwright, Git, GitHub, Figma, Postman
 

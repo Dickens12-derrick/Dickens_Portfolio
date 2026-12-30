@@ -13,7 +13,7 @@ Derrick Dickens Omoding is an Information Systems and Technology student at Nkum
 ## Skills listed in the portfolio
 - **Web frontend:** React, Next.js, JavaScript, TypeScript, Tailwind CSS, HTML5, CSS3, and progressive web apps
 - **Mobile and application development:** React Native, Expo, Java, Kotlin, MVVM architecture, responsive UI, and mobile UX
-- **Backend and data:** Node.js, Express.js, CRUD operations, REST and GraphQL APIs, PostgreSQL, MongoDB, Firebase, Flask, and Python
+- **Backend and data:** Node.js, Express.js, CRUD operations, REST and GraphQL APIs, PostgreSQL, MongoDB, Firebase, MariaDB/MySQL, phpMyAdmin, PHP, Flask, and Python
 - **Cloud and operations:** Docker, AWS S3 and EC2, Vercel, Netlify, GitHub Actions CI/CD, Linux, and Render
 - **Testing and developer tools:** Jest, Cypress, Playwright, Git, GitHub, Figma, and Postman
 

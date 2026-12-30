@@ -42,6 +42,16 @@ Project summaries and technologies below are taken from the portfolio. They desc
 - **Technologies:** React, JavaScript, Tailwind CSS, state management.
 - **Repository:** https://github.com/Dickens12-derrick/Daily-Planner-App
 
+## RIMA East Africa Management System
+- **Purpose:** A comprehensive management system for tracking and managing operations in RIMA East Africa Limited.
+- **Technologies:** PHP, MariaDB/MySQL, LAMP, phpMyAdmin.
+- **Repository:** https://github.com/Dickens12-derrick/Rima-East-Africa-Management-System
+
+## Busiime Seed Sec Sch Website
+- **Purpose:** A website for Busiime Seed Secondary School that provides information about the school, its programs, and its community.
+- **Technologies:** HTML, CSS, JavaScript.
+- **Repository:** https://github.com/Dickens12-derrick/Busiime-Seed-Sec-Sch
+
 ## Portfolio AI Assistant
 - **Purpose:** A portfolio chat assistant that answers using portfolio information and can save contact inquiries.
 - **Technologies:** React, Vite, FastAPI, and Google Gemini.
